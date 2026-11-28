@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Boot LangeOS no QEMU aarch64: kernel próprio + /system EROFS read-only (vda) + /data ext4 persistente (vdb).
 # Sair do QEMU: Ctrl-A depois X.  Uso: [MEM=MB] [SMP=n] [POWEROFF=s] [QUIET=] [ANDROID=1] ./run.sh [segundos_timeout]
-# GPU=virgl: GPU 3D do host via virglrenderer (QEMU do apt, -display egl-headless). Padrão: 2D + Mesa em software.
+# GPU=virgl: GPU 3D do host via virglrenderer (QEMU do apt, -display egl-headless). Padrão se o QEMU do apt existir; GPU= força 2D + Mesa em software.
 # VNC=n: tela em VNC na porta 5900+n (ex.: VNC=1 -> vncviewer :1), mouse vira toque.
 # ANDROID=1: + system/vendor do Waydroid (../android/fetch.sh) e container Android aberto no boot.
 # ARCH=x86_64: teste rápido no PC com KVM (kernel build/bzImage, imagens android/build/x86_64). ARM continua o alvo.
 # Apagar build/data.img zera os dados persistentes.
 set -euo pipefail
 cd "$(dirname "$0")"
+# apps Android só desenham com GPU de verdade (gralloc em software não aloca buffers): virgl por
+# padrão, se o QEMU do sistema (com virglrenderer) existir. GPU= força o modo em software.
+[ -x /usr/bin/qemu-system-$([ "${ARCH:-}" = x86_64 ] && echo x86_64 || echo aarch64) ] && GPU=${GPU-virgl}
 if [ "${ARCH:-arm64}" = x86_64 ]; then
-  # apps Android só desenham com GPU de verdade (gralloc em software não aloca buffers): virgl por
-  # padrão, se o QEMU do sistema (com virglrenderer) existir. GPU= força o modo em software.
-  [ -x /usr/bin/qemu-system-x86_64 ] && GPU=${GPU-virgl}
   X86=1; T=x86_64-unknown-linux-musl; OUT=build/x86_64; KERNEL=../kernel/build/bzImage; GCC=gcc; DEV=pci; CON=ttyS0
 else
   X86=; T=aarch64-unknown-linux-musl; OUT=build; KERNEL=../kernel/build/Image; GCC=aarch64-linux-gnu-gcc; DEV=device; CON=ttyAMA0
