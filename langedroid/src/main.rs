@@ -36,6 +36,7 @@ unsafe extern "C" {
     fn _exit(code: i32) -> !;
     fn mount(src: *const u8, target: *const u8, fstype: *const u8, flags: usize, data: *const u8) -> i32;
     fn sethostname(name: *const u8, len: usize) -> i32;
+    fn clock_gettime(clk: i32, ts: *mut [i64; 2]) -> i32;
     fn close(fd: i32) -> i32;
     fn umask(mask: u32) -> u32;
     fn getsockopt(fd: i32, level: i32, name: i32, val: *mut u8, len: *mut u32) -> i32;
@@ -276,6 +277,11 @@ const KEY_HOMEPAGE: u16 = 172;
 /// struct input_event (64-bit: timeval 16 bytes + type, code, value) como o FIFO do Waydroid espera.
 fn input_event(kind: u16, code: u16, value: i32) -> [u8; 24] {
     let mut e = [0u8; 24];
+    // timestamp CLOCK_MONOTONIC (o clock do EventHub): com 0 o Android pode achar o evento velho e descartar
+    let mut ts = [0i64; 2];
+    unsafe { clock_gettime(1, &mut ts) };
+    e[..8].copy_from_slice(&ts[0].to_ne_bytes());
+    e[8..16].copy_from_slice(&(ts[1] / 1000).to_ne_bytes());
     e[16..18].copy_from_slice(&kind.to_ne_bytes());
     e[18..20].copy_from_slice(&code.to_ne_bytes());
     e[20..24].copy_from_slice(&value.to_ne_bytes());
@@ -645,11 +651,18 @@ impl Container {
                 // mostrar a tela inicial nativa no lugar.
                 "back" => self.press_key(KEY_BACK).map(|_| {
                     // app pode levar um tempo p/ fechar: confere até ~5 s
+                    let mut top = String::new();
                     let home = (0..10).any(|_| {
                         thread::sleep(Duration::from_millis(500));
-                        self.android_run("/system/bin/dumpsys", &["activity", "activities"]).is_ok_and(|d| top_is_home(&d))
+                        self.android_run("/system/bin/dumpsys", &["activity", "activities"]).is_ok_and(|d| {
+                            top = d.lines().find(|l| l.contains("topResumedActivity=")).unwrap_or("").trim().into();
+                            top_is_home(&d)
+                        })
                     });
-                    if home { "home".into() } else { String::new() }
+                    if home { return "home".into(); }
+                    let focus = self.android_run("/system/bin/dumpsys", &["window"]).map(|d| d.lines()
+                        .filter(|l| l.contains("mCurrentFocus") || l.contains("mFocusedApp")).map(str::trim).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+                    format!("{top} {focus}")
                 }),
                 "home" => self.press_key(KEY_HOMEPAGE).map(|_| String::new()),
                 _ => Err("tecla desconhecida".into()),
