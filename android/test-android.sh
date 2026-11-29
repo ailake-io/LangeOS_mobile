@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 # QEMU anterior vivo usando os mesmos discos = log misturado. Aborta em vez de gerar resultado falso.
 if pgrep -f "android/build[^ ]*/data.img" >/dev/null; then echo "ERRO: outro QEMU rodando"; exit 2; fi
 Q=$PWD/build/qmp.sock; rm -f "$Q" build/touch-*
-QMP=$Q QUIET= ANDROID=1 ../qemu/run.sh "${1:-600}" > build/boot.log 2>&1 &
+rm -f build/audio.wav; AUDIO=${AUDIO:-wav:$PWD/build/audio.wav} QMP=$Q QUIET= ANDROID=1 ../qemu/run.sh "${1:-600}" > build/boot.log 2>&1 &
 qpid=$!
 # Etapa 7 (toque): quando o Android termina o boot, puxa a barra de notificações com swipe no
 # virtio-tablet e compara screendumps do QEMU antes/depois.
@@ -78,6 +78,11 @@ n=min(len(a),len(b))//3; print(sum(1 for i in range(0,n*3,3) if a[i:i+3]!=b[i:i+
   grep -aq 'langedroid\] notifs -> ok' build/boot.log && echo "OK    painel rápido leu as notificações do Android" || { echo "FALTA painel rápido ler notificações"; fail=1; }
   grep -aqE 'compositor\] [1-9][0-9]* ícones do Android' build/boot.log && echo "OK    ícones reais dos apps ($(grep -aoE '[0-9]+ ícones do Android' build/boot.log | tail -1))" || { echo "FALTA ícones reais dos apps"; fail=1; }
   grep -aq 'compositor\] multitouch: 2 dedos -> Android' build/boot.log && echo "OK    multitouch chega ao Android (2 dedos)" || { echo "FALTA multitouch"; fail=1; }
+  # som: o bipe do volume sai pelo virtio-sound (gravado em WAV pelo QEMU)
+  audio=$(python3 -c "
+import wave,array;w=wave.open('build/audio.wav');a=array.array('h',w.readframes(w.getnframes()))
+print(max(map(abs,a),default=0))" 2>/dev/null || echo 0)
+  [ "$audio" -ge 1000 ] && echo "OK    som do Android sai no alto-falante (pico $audio)" || { echo "FALTA som do Android (pico $audio; $(grep -aoE 'bipe: .{0,120}|cannot open pcm[^\n]{0,80}' build/boot.log | head -1))"; fail=1; }
   grep -aq 'langedroid\] volume 15 -> ok' build/boot.log && echo "OK    volume do painel chega ao Android" || { echo "FALTA volume do painel"; fail=1; }
   grep -aq 'langedroid\] net -> ok on' build/boot.log && echo "OK    barra de status vê a rede do Android" || { echo "FALTA indicador de rede"; fail=1; }
   grep -aq 'langedroid\] stop com.android.gallery3d/[^ ]* -> ok' build/boot.log && echo "OK    recentes fecham o app (deslizar p/ cima)" || { echo "FALTA recentes fecharem o app"; fail=1; }

@@ -63,6 +63,7 @@ const CLONE_NEWNET: i32 = 0x4000_0000;
 const MS_REC: usize = 0x4000;
 const MS_PRIVATE: usize = 0x4_0000;
 const MS_BIND: usize = 0x1000;
+const AID_AUDIO: u32 = 1005; // grupo audio do Android (android_filesystem_config.h)
 const MS_RDONLY: usize = 0x1;
 const MS_NODEV: usize = 0x4;
 const MS_REMOUNT: usize = 0x20;
@@ -147,6 +148,12 @@ fn set_props(build_prop: &str, props: &[(String, String)]) -> String {
 }
 
 /// Arquivos do rootfs a sobrepor (bind). Transformações no mesmo arquivo são encadeadas.
+fn alsa_direct(conf: &str) -> String {
+    conf.replace("pcm.pulse {\n\ttype pulse\n", "pcm.pulse {\n\ttype plug\n\tslave.pcm \"hw:0,0\"\n")
+        .replace("ctl.pulse {\n\ttype pulse\n", "ctl.pulse {\n\ttype hw\n\tcard 0\n")
+        + "\npcm.!default pulse\nctl.!default pulse\n"
+}
+
 /// Cópias ficam em /run/langedroid; a imagem Android fica intacta.
 fn prop_overrides(root: &str, abi64: bool, debug_logcat: bool, props: &[(String, String)]) -> std::io::Result<Vec<(String, String)>> {
     let dir = "/run/langedroid";
@@ -160,6 +167,9 @@ fn prop_overrides(root: &str, abi64: bool, debug_logcat: bool, props: &[(String,
         steps.push(("system/etc/init/hw/init.zygote64_32.rc", Box::new(zygote64_only)));
     }
     if !props.is_empty() { steps.push(("vendor/build.prop", Box::new(|t: &str| set_props(t, props)))); }
+    // som: HAL do Waydroid abre o PCM "pulse" (PulseAudio do host). LangeOS não tem PulseAudio: o
+    // nome aponta p/ o ALSA direto (1ª placa). ponytail: sem mixer; um app por vez no hw:0, dmix se precisar.
+    steps.push(("vendor/usr/share/alsa/alsa.conf", Box::new(alsa_direct)));
     if debug_logcat { steps.push(("system/etc/init/bootstat-debug.rc", Box::new(add_debug_logcat))); }
 
     let mut texts: Vec<(&str, String)> = vec![];
@@ -202,19 +212,26 @@ fn enter_rootfs(root: &str, binds: &[(String, String)], wayland_dir: Option<&str
     // binderfs próprio do container: binder/hwbinder/vndbinder isolados dos do host
     fs::create_dir(format!("{dev}/binderfs"))?;
     mnt("binder", &format!("{dev}/binderfs"), "binder", 0, "")?;
-    // GPU: nós DRM próprios (mknod no tmpfs do container), 0666 como o ueventd.rc do Android faria.
+    // GPU e som: nós próprios (mknod no tmpfs do container), permissões do ueventd.rc do Android:
+    // GPU 0666; som 0660 root:audio (só o audioserver: app direto no /dev/snd pularia o RECORD_AUDIO).
     // Bind do host mudaria as permissões do nó do host junto.
-    for n in ["card0", "renderD128"] {
-        let Ok(majmin) = fs::read_to_string(format!("/sys/class/drm/{n}/dev")) else { continue };
+    let snd: Vec<String> = fs::read_dir("/sys/class/sound").map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    let nodes = ["card0", "renderD128"].iter().map(|n| (format!("drm/{n}"), format!("dri/{n}")))
+        .chain(snd.iter().map(|n| (format!("sound/{n}"), format!("snd/{n}"))));
+    for (class, node) in nodes {
+        let Ok(majmin) = fs::read_to_string(format!("/sys/class/{class}/dev")) else { continue };
         let Some((ma, mi)) = majmin.trim().split_once(':') else { continue };
         let (ma, mi): (u64, u64) = (ma.parse().unwrap_or(0), mi.parse().unwrap_or(0));
-        fs::create_dir_all(format!("{dev}/dri"))?;
-        let path = cstr(&format!("{dev}/dri/{n}"));
+        let t = format!("{dev}/{node}");
+        fs::create_dir_all(std::path::Path::new(&t).parent().unwrap())?;
+        let path = cstr(&t);
         let devno = (ma << 8) | (mi & 0xff) | ((mi & !0xff) << 12); // makedev glibc/musl
-        if unsafe { mknod(path.as_ptr().cast(), 0o020666 /* S_IFCHR|0666 */, devno) } != 0 {
+        let mode = if class.starts_with("sound/") { 0o660 } else { 0o666 };
+        if unsafe { mknod(path.as_ptr().cast(), 0o020000 /* S_IFCHR */ | mode, devno) } != 0 {
             return Err(std::io::Error::last_os_error());
         }
-        fs::set_permissions(format!("{dev}/dri/{n}"), std::os::unix::fs::PermissionsExt::from_mode(0o666))?; // umask
+        fs::set_permissions(&t, std::os::unix::fs::PermissionsExt::from_mode(mode))?; // umask
+        if mode == 0o660 { std::os::unix::fs::chown(&t, Some(0), Some(AID_AUDIO))?; }
     }
     // binderfs cria os nós 0600 root; serviços Android rodam como system/app e abortam com EACCES.
     // No Android o ueventd faria chmod 0666, mas binderfs não gera uevent.
@@ -636,7 +653,11 @@ impl Container {
                 .and_then(|p| fs::read_to_string(format!("/proc/{p}/net/fib_trie")).map_err(|e| e.to_string()))
                 .map(|t| if has_ipv4(&t) { "on".into() } else { String::new() }),
             "volume" if arg.parse::<u8>().is_ok_and(|v| v <= 15) =>
-                self.android_cmd(&["media_session", "volume", "--stream", "3", "--set", arg]).map(|_| String::new()),
+                self.android_cmd(&["media_session", "volume", "--stream", "3", "--set", arg]).map(|_| {
+                    // bipe no volume novo: confirma p/ o usuário (e o teste ouve a saída de áudio)
+                    if let Err(e) = self.android_run("/system/bin/app_process64", &["/system/bin", "LangeIcons", "beep"]) { eprintln!("[langedroid] bipe: {e}"); }
+                    String::new()
+                }),
             // ícones reais: o Android renderiza (vetor/adaptativo) via app_process; arg = "TAM comp1 comp2 ..."
             "icons" if arg.split(' ').skip(1).all(valid_component) && arg.split(' ').next().and_then(|n| n.parse::<u16>().ok()).is_some_and(|n| (16..=256).contains(&n)) => {
                 self.icons(arg)
@@ -949,6 +970,8 @@ mod tests {
         let props = [("ro.hardware.egl".to_string(), "mesa".to_string()), ("new.k".to_string(), "1".to_string())];
         assert_eq!(set_props("a=1\nro.hardware.egl=x\n", &props), "a=1\nro.hardware.egl=mesa\nnew.k=1\n");
         let rc = "service zygote /a64\n    class main\n\nservice zygote_secondary /a32\n    class main\n";
+        assert_eq!(alsa_direct("pcm.pulse {\n\ttype pulse\n\thint {}\n}\nctl.pulse {\n\ttype pulse\n}\n"),
+            "pcm.pulse {\n\ttype plug\n\tslave.pcm \"hw:0,0\"\n\thint {}\n}\nctl.pulse {\n\ttype hw\n\tcard 0\n}\n\npcm.!default pulse\nctl.!default pulse\n");
         assert_eq!(zygote64_only(rc), "service zygote /a64\n    class main\n\n");
     }
 }

@@ -2,6 +2,7 @@
 # Boot LangeOS no QEMU aarch64: kernel próprio + /system EROFS read-only (vda) + /data ext4 persistente (vdb).
 # Sair do QEMU: Ctrl-A depois X.  Uso: [MEM=MB] [SMP=n] [POWEROFF=s] [QUIET=] [ANDROID=1] ./run.sh [segundos_timeout]
 # GPU=virgl: GPU 3D do host via virglrenderer (QEMU do apt, -display egl-headless). Padrão se o QEMU do apt existir; GPU= força 2D + Mesa em software.
+# AUDIO=pa|wav:arquivo|none: saída do som (padrão: alto-falante do PC).
 # VNC=n: tela em VNC na porta 5900+n (ex.: VNC=1 -> vncviewer :1), mouse vira toque.
 # ANDROID=1: + system/vendor do Waydroid (../android/fetch.sh) e container Android aberto no boot.
 # GAPPS=1: Android com Google Play (GAPPS=1 ../android/fetch.sh).
@@ -38,6 +39,12 @@ if [ "${GPU:-}" = virgl ]; then
   QEMU=/usr/bin/qemu-system-aarch64  # QEMU do Ubuntu tem virglrenderer; o do Homebrew não
   GPU_DEV=(-device virtio-gpu-gl-$DEV -display egl-headless -device virtio-multitouch-$DEV -netdev user,id=net0 -device virtio-net-$DEV,netdev=net0)
 fi
+# som: placa de som -> saída do PC (PulseAudio/PipeWire); AUDIO=wav:arquivo grava (teste); AUDIO=none mudo
+AUD=${AUDIO:-pa}; [ "$AUD" = pa ] && [ ! -S "${XDG_RUNTIME_DIR:-/nonexistent}/pulse/native" ] && AUD=none
+case $AUD in wav:*) AUD="wav,path=${AUD#wav:}";; esac
+# Intel HDA (virtio-sound do QEMU 8.2 trava: hw_ptr não anda). mixer=off: codec ignora o mudo
+# inicial do ALSA (volume é do Android)
+GPU_DEV+=(-audiodev "$AUD,id=snd0" -device ich9-intel-hda -device hda-output,audiodev=snd0,mixer=off)
 # VNC manda o mouse como ponteiro absoluto, que o multitouch ignora: tablet no lugar (um dedo só)
 [ -n "${VNC:-}" ] && GPU_DEV=("${GPU_DEV[@]/virtio-multitouch-$DEV/virtio-tablet-$DEV}")
 if [ -n "${ANDROID:-}" ]; then

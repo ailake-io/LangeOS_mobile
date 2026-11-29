@@ -8,3 +8,4 @@ package android.graphics; public class Bitmap { public enum Config { ARGB_8888 }
 package android.content.pm; public class ApplicationInfo {}
 package android.content.pm; public class ActivityInfo { public ApplicationInfo applicationInfo; public final int getIconResource() { return 0; } public final int getThemeResource() { return 0; } }
 package android.content.res; public class Resources { public class Theme { public void applyStyle(int id, boolean force) {} } public Theme newTheme() { return null; } public android.graphics.drawable.Drawable getDrawableForDensity(int id, int density, Theme t) { return null; } }
+package android.media; public class ToneGenerator { public ToneGenerator(int s, int v) {} public boolean startTone(int t, int ms) { return true; } public void release() {} }

@@ -1,6 +1,7 @@
 // Ícones dos apps renderizados pelo próprio Android (vetor, adaptativo, PNG: tudo vira bitmap).
 // Roda no container via app_process. Uso: LangeIcons TAM comp1 comp2 ...
 // Saída: uma linha por app, "componente TAM hex(ARGB)".
+// LangeIcons beep: bipe de confirmação do volume (como o slider de volume dos celulares).
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.pm.PackageManager;
@@ -17,6 +18,13 @@ public class LangeIcons {
     }
 
     static void run(String[] args) throws Exception {
+        if (args[0].equals("beep")) {
+            android.media.ToneGenerator t = new android.media.ToneGenerator(3 /* STREAM_MUSIC */, 100);
+            t.startTone(27 /* TONE_PROP_BEEP */, 200);
+            Thread.sleep(400);
+            t.release();
+            return;
+        }
         android.os.Looper.prepareMainLooper();
         // sem app: contexto de sistema via ActivityThread (mesmo truque do scrcpy)
         Class<?> at = Class.forName("android.app.ActivityThread");

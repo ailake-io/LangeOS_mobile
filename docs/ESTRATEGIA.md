@@ -34,7 +34,15 @@ Revisão do Blueprint e plano prático. Data: 2026-11-26.
 | 5 | Orquestrador LangeDroid (Rust): namespaces + cgroup freezer, sem Android ainda | congela/descongela container de teste, mede RAM | ✅ `langedroid`; ocioso 9.2 MB → 0.3 MB |
 | 6 | Android real no container (imagem Waydroid/LineageOS 20) | app Android abre no QEMU | ✅ boot completo em ~2,5 min; Launcher na tela (QEMU `GPU=virgl`) |
 | 7 | Compositor Smithay + launcher mínima (virtio-gpu) | janela nativa + janela Android na tela | ✅ `lange-compositor` sem root: launcher nativa (grade com ícones reais, páginas, recentes, ◁ ○ □), tela de bloqueio com PIN, painel rápido (notificações, brilho, volume, Bloquear), barra de status (rede, bateria, hora), teclado virtual, internet, toque e multitouch. Pendente p/ hardware real: desempenho (composição por GPU; hoje ~260 ms/quadro sob TCG), Wi-Fi |
-| 7b | Modo janela no emulador (`WINDOW=1`: QEMU `-display gtk,gl=on`, mouse = toque) | usar a interface no PC antes do celular | planejado (após interface + apps) |
+| 7b | Ver no PC: `ARCH=x86_64` (KVM, ~20 s até o Android), `VNC=n` (mouse = toque), GPU virgl padrão | usar a interface no PC antes do celular | ✅ |
+| 7c | Google Play opcional (`GAPPS=1`: imagem GAPPS do Waydroid; o usuário baixa) | Play Store na launcher | ✅ falta login + registro do aparelho |
+| 7d | Áudio: ALSA direto (HAL do Waydroid aponta p/ `hw:0`, sem PulseAudio); QEMU Intel HDA | bipe do volume sai no WAV do QEMU | ✅ x86 + ARM |
+| 7e | Configurações nativas do LangeOS (rede, som, tela, PIN, sobre) | app nativo no QEMU | |
+| 7f | Wi-Fi (`mac80211_hwsim` no QEMU, wpa_supplicant, ponte p/ o Android) | conectar numa rede simulada | |
+| 7g | Energia: bateria (`power_supply`), suspensão, tela apaga | teste com bateria simulada | |
+| 7h | Sensores (rotação, proximidade) e vibração: HAL Rust no lugar dos stubs | eventos simulados chegam ao Android | |
+| 7i | Telefonia: modem via RIL do aparelho; no PC só modem simulado | chamada/SMS simulados | |
+| 7j | Atualização OTA A/B do `/system` EROFS | atualizar e voltar no QEMU | |
 | 8 | Primeiro aparelho físico | boot no hardware | |
 | 9 | Proxy de permissões, firewall eBPF, AVB | — | |
 | 10 | Integração com a distro Langeos desktop (`docs/INTEGRACAO-DESKTOP.md`) | pareamento + clipboard + notificações | planejado |
