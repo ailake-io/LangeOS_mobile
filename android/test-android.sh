@@ -38,6 +38,10 @@ while kill -0 $qpid 2>/dev/null; do
     python3 qmp.py "$Q" tap "$(python3 -c "print((640+140)/1280)")" "$(python3 -c "print(776/800)")" && sleep 2
     python3 qmp.py "$Q" swipe 0.5 "$(python3 -c "print(252/800)")" 0.5 0.1
     for _ in $(seq 24); do grep -aq 'langedroid\] stop ' build/boot.log && break; sleep 5; done
+    # Configurações nativas: início (○) e o 1º ícone da grade
+    python3 qmp.py "$Q" tap 0.5 "$(python3 -c "print(776/800)")" && sleep 2
+    read -r _ _ _ sx sy <<<"$(grep -aoE 'compositor\] icone Configurações [0-9]+ [0-9]+' build/boot.log | head -1)"
+    python3 qmp.py "$Q" tap "$(python3 -c "print($sx/1280)")" "$(python3 -c "print($sy/800)")" && sleep 3
     python3 qmp.py "$Q" quit 2>/dev/null; break
   fi
   sleep 5
@@ -90,6 +94,7 @@ print(max(map(abs,a),default=0))" 2>/dev/null || echo 0)
   app_commits=$(sed -n '/launch com.android.gallery3d/,$p' build/boot.log | grep -aoE 'compositor\] 10s: commits=[0-9]+' | cut -d= -f2 | paste -sd+ | bc)
   [ "${app_commits:-0}" -ge 3 ] && echo "OK    app Android desenha na tela (${app_commits} quadros)" || { echo "FALTA app Android desenhar (${app_commits:-0} quadros; GPU=virgl?)"; fail=1; }
   grep -aq 'key back -> ok home' build/boot.log && echo "OK    voltar no app volta à tela inicial nativa" || { echo "FALTA voltar no app voltar à tela inicial nativa"; fail=1; }
+  grep -aq 'shell Redraw (modo Settings' build/boot.log && echo "OK    Configurações nativas abrem" || { echo "FALTA Configurações nativas abrirem"; fail=1; }
   grep -aq 'launch com.android.gallery3d/[^ ]* -> ok' build/boot.log && echo "OK    launcher nativa abriu a Galeria (langedroid launch)" || { echo "FALTA launcher nativa abrir a Galeria"; fail=1; }
   [ "$touch_diff" -ge 2 ] && echo "OK    toque muda a tela (${touch_diff}% mudou; android/build/touch-post.png)" || { echo "FALTA toque muda a tela (${touch_diff}% mudou)"; fail=1; }
 else echo "FALTA teste de toque (boot não completou)"; fail=1; fi

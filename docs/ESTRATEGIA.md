@@ -37,7 +37,7 @@ Revisão do Blueprint e plano prático. Data: 2026-11-26.
 | 7b | Ver no PC: `ARCH=x86_64` (KVM, ~20 s até o Android), `VNC=n` (mouse = toque), GPU virgl padrão | usar a interface no PC antes do celular | ✅ |
 | 7c | Google Play opcional (`GAPPS=1`: imagem GAPPS do Waydroid; o usuário baixa) | Play Store na launcher | ✅ falta login + registro do aparelho |
 | 7d | Áudio: ALSA direto (HAL do Waydroid aponta p/ `hw:0`, sem PulseAudio); QEMU Intel HDA | bipe do volume sai no WAV do QEMU | ✅ x86 + ARM |
-| 7e | Configurações nativas do LangeOS (rede, som, tela, PIN, sobre) | app nativo no QEMU | |
+| 7e | Configurações nativas do LangeOS (brilho, volume, PIN, rede, sobre) | app nativo no QEMU | ✅ rede só mostra o estado (escolher Wi-Fi vem na 7f) |
 | 7f | Wi-Fi (`mac80211_hwsim` no QEMU, wpa_supplicant, ponte p/ o Android) | conectar numa rede simulada | |
 | 7g | Energia: bateria (`power_supply`), suspensão, tela apaga | teste com bateria simulada | |
 | 7h | Sensores (rotação, proximidade) e vibração: HAL Rust no lugar dos stubs | eventos simulados chegam ao Android | |

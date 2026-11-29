@@ -12,14 +12,15 @@ const FG: u32 = 0xffe8_eef4;
 const FG_DIM: u32 = 0xff9a_a8b4;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Mode { Locked, Home, App, Recents }
+pub enum Mode { Locked, Home, App, Recents, Settings }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppEntry { pub component: String, pub label: String, pub color: u32 }
 
 impl AppEntry {
     pub fn new(component: &str) -> AppEntry {
-        AppEntry { component: component.into(), label: label_for(component), color: color_for(component) }
+        let label = if component == SETTINGS { "Configurações".into() } else { label_for(component) };
+        AppEntry { component: component.into(), label, color: color_for(component) }
     }
 }
 
@@ -35,7 +36,7 @@ pub fn label_for(component: &str) -> String {
     const KNOWN: [(&str, &str); 18] = [
         ("org.lineageos.jelly", "Navegador"), ("org.lineageos.eleven", "Música"), ("org.lineageos.etar", "Agenda"),
         ("com.android.calendar", "Agenda"), ("com.android.deskclock", "Relógio"), ("com.android.documentsui", "Arquivos"),
-        ("com.android.gallery3d", "Galeria"), ("org.lineageos.glimpse", "Galeria"), ("com.android.settings", "Configurações"),
+        ("com.android.gallery3d", "Galeria"), ("org.lineageos.glimpse", "Galeria"), ("com.android.settings", "Config. Android"),
         ("com.android.contacts", "Contatos"), ("com.android.dialer", "Telefone"), ("com.android.messaging", "Mensagens"),
         ("org.lineageos.aperture", "Câmera"), ("com.android.camera2", "Câmera"), ("org.lineageos.recorder", "Gravador"),
         ("com.android.calculator2", "Calculadora"), ("org.lineageos.updater", "Atualizador"), ("com.android.email", "E-mail"),
@@ -47,6 +48,9 @@ pub fn label_for(component: &str) -> String {
     let mut c = word.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
+
+/// Configurações nativas do LangeOS: entrada da grade que não é app Android (sem ':' em componente Android).
+pub const SETTINGS: &str = "lange:configuracoes";
 
 /// Cor estável por app (hash simples -> paleta).
 fn color_for(component: &str) -> u32 {
@@ -257,12 +261,7 @@ impl Shell {
         if self.panel {
             // painel: arrastar p/ cima ou tocar fora fecha
             if (swipe && dy < 0.0) || (!swipe && y as i32 > Self::panel_bottom(h)) { self.panel = false; return Action::Redraw; }
-            // controles deslizantes: toque ou arrasto na linha (vale o x final)
-            if dy.abs() < 40.0 {
-                let f = ((x as i32 - SLIDER_X) as f64 / (w as i32 - 2 * SLIDER_X) as f64).clamp(0.0, 1.0);
-                if Self::slider_row(sy as i32) == Some(0) { self.brightness = (10.0 + f * 90.0).round() as u8; return Action::Redraw; }
-                if Self::slider_row(sy as i32) == Some(1) { self.volume = (f * VOL_MAX as f64).round() as u8; return Action::Volume(self.volume); }
-            }
+            if let Some(a) = self.slider_touch(sy, x, dy, w) { return a; }
             if !swipe && (y as i32 - Self::buttons_y()).abs() < 22 {
                 if (x as i32) < BTN_W + 24 { self.panel = false; self.mode = Mode::Locked; return Action::Redraw; }
                 if (x as i32) < 2 * BTN_W + 40 { self.panel = false; self.open_pin(if self.pin.is_some() { PinStep::Current } else { PinStep::New }); return Action::Redraw; }
@@ -291,8 +290,21 @@ impl Shell {
                 return Action::Close(self.recents.remove(i));
             }
         }
+        if self.mode == Mode::Settings && (sy as i32) < h as i32 - NAV as i32 {
+            if let Some(a) = self.slider_touch(sy, x, dy, w) { return a; }
+        }
         if swipe { return Action::None; }
         self.tap(x as i32, y as i32, w, h)
+    }
+
+    /// Controles deslizantes (painel e Configurações): toque ou arrasto na linha (vale o x final).
+    fn slider_touch(&mut self, sy: f64, x: f64, dy: f64, w: usize) -> Option<Action> {
+        if dy.abs() >= 40.0 { return None; }
+        let f = ((x as i32 - SLIDER_X) as f64 / (w as i32 - 2 * SLIDER_X) as f64).clamp(0.0, 1.0);
+        match Self::slider_row(sy as i32)? {
+            0 => { self.brightness = (10.0 + f * 90.0).round() as u8; Some(Action::Redraw) }
+            _ => { self.volume = (f * VOL_MAX as f64).round() as u8; Some(Action::Volume(self.volume)) }
+        }
     }
 
     pub fn pin_fails(&self) -> u32 { self.pin_fails }
@@ -402,7 +414,7 @@ impl Shell {
             let hit = b.iter().position(|&cx| (x - cx).abs() < 60);
             return match (hit, self.mode) {
                 (Some(0), Mode::App) => Action::Key("back"),
-                (Some(0), Mode::Recents) | (Some(1), _) => {
+                (Some(0), Mode::Recents | Mode::Settings) | (Some(1), _) => {
                     let was_app = self.mode == Mode::App;
                     self.mode = Mode::Home;
                     if was_app { Action::Key("home") } else { Action::Redraw }
@@ -415,9 +427,14 @@ impl Shell {
         let target = match self.mode {
             Mode::Home => self.grid(w, h).into_iter().find(|&(_, r)| inside(r)).map(|(i, _)| self.apps[i].component.clone()),
             Mode::Recents => self.cards(w, h).into_iter().position(inside).map(|i| self.recents[i].clone()),
+            Mode::Settings => {
+                if (y - Self::buttons_y()).abs() < 22 && x < BTN_W + 24 { self.open_pin(if self.pin.is_some() { PinStep::Current } else { PinStep::New }); return Action::Redraw; }
+                None
+            }
             Mode::App | Mode::Locked => None,
         };
         match target {
+            Some(c) if c == SETTINGS => { self.mode = Mode::Settings; Action::Redraw }
             Some(c) => { self.open(&c); Action::Launch(c) }
             None if self.mode == Mode::Recents => { self.mode = Mode::Home; Action::Redraw }
             None => Action::None,
@@ -469,7 +486,7 @@ impl Shell {
             }
             Mode::Home => {
                 c.gradient(top as usize, bottom as usize, 0xff10_2a43, 0xff0b_3d3a);
-                if self.apps.is_empty() {
+                if self.apps.len() <= 1 { // só as Configurações nativas
                     let msg = "Iniciando Android…";
                     let tw = self.font.width(msg, 20);
                     self.font.draw(c, (w as i32 - tw) / 2, (top + bottom) / 2, 20, FG_DIM, msg);
@@ -512,6 +529,7 @@ impl Shell {
                     self.font.draw(c, x + (cw - lw) / 2, y + ch / 2 + 52, 17, FG, &label);
                 }
             }
+            Mode::Settings => self.draw_settings(c),
         }
         if self.panel { self.draw_panel(c, clock, battery); }
         if self.pin_step.is_some() { self.draw_pin(c); }
@@ -551,23 +569,10 @@ impl Shell {
             let tw = self.font.width(&t, 18);
             self.font.draw(c, w - tw - 24, y, 18, FG_DIM, &t);
         }
-        for (i, (name, f)) in [("Brilho", (self.brightness - 10) as f64 / 90.0), ("Volume", self.volume as f64 / VOL_MAX as f64)].into_iter().enumerate() {
-            let cy = Self::slider_y(i as i32);
-            self.font.draw(c, 24, cy + 6, 15, FG_DIM, name);
-            let (x0, tw) = (SLIDER_X, w - 2 * SLIDER_X);
-            c.rounded(x0, cy - 4, tw, 8, 4, 0xff2f_3a48);
-            let fx = (tw as f64 * f) as i32;
-            c.rounded(x0, cy - 4, fx.max(8), 8, 4, 0xff4f_9dde);
-            c.rounded(x0 + fx - 10, cy - 10, 20, 20, 10, FG);
-        }
+        self.draw_sliders(c);
         let by = Self::buttons_y();
         let pin_label = if self.pin.is_some() { "Alterar PIN" } else { "Definir PIN" };
-        for (i, label) in ["Bloquear", pin_label].into_iter().enumerate() {
-            let x = 24 + i as i32 * (BTN_W + 16);
-            c.rounded(x, by - 18, BTN_W, 36, 18, 0xff2a_3442);
-            let lw = self.font.width(label, 15);
-            self.font.draw(c, x + (BTN_W - lw) / 2, by + 6, 15, FG, label);
-        }
+        self.draw_buttons(c, &["Bloquear", pin_label]);
         y = by + 30;
         if self.notifs.is_empty() {
             self.font.draw(c, 24, y + 24, 17, FG_DIM, "Sem notificações");
@@ -582,6 +587,55 @@ impl Shell {
             y += 64;
         }
     }
+}
+
+impl Shell {
+    fn draw_sliders(&mut self, c: &mut Canvas) {
+        let w = c.w as i32;
+        for (i, (name, f)) in [("Brilho", (self.brightness - 10) as f64 / 90.0), ("Volume", self.volume as f64 / VOL_MAX as f64)].into_iter().enumerate() {
+            let cy = Self::slider_y(i as i32);
+            self.font.draw(c, 24, cy + 6, 15, FG_DIM, name);
+            let (x0, tw) = (SLIDER_X, w - 2 * SLIDER_X);
+            c.rounded(x0, cy - 4, tw, 8, 4, 0xff2f_3a48);
+            let fx = (tw as f64 * f) as i32;
+            c.rounded(x0, cy - 4, fx.max(8), 8, 4, 0xff4f_9dde);
+            c.rounded(x0 + fx - 10, cy - 10, 20, 20, 10, FG);
+        }
+    }
+
+    fn draw_buttons(&mut self, c: &mut Canvas, labels: &[&str]) {
+        let by = Self::buttons_y();
+        for (i, label) in labels.iter().enumerate() {
+            let x = 24 + i as i32 * (BTN_W + 16);
+            c.rounded(x, by - 18, BTN_W, 36, 18, 0xff2a_3442);
+            let lw = self.font.width(label, 15);
+            self.font.draw(c, x + (BTN_W - lw) / 2, by + 6, 15, FG, label);
+        }
+    }
+
+    /// Configurações nativas: brilho/volume (mesmos controles do painel), PIN, rede e sobre.
+    fn draw_settings(&mut self, c: &mut Canvas) {
+        let (top, bottom) = Self::content(c.h);
+        c.gradient(top as usize, bottom as usize, 0xff10_1820, 0xff15_1e28);
+        self.font.draw(c, 24, top + 48, 28, FG, "Configurações");
+        self.draw_sliders(c);
+        let pin_label = if self.pin.is_some() { "Alterar PIN" } else { "Definir PIN" };
+        self.draw_buttons(c, &[pin_label]);
+        let net = match self.net.as_deref() { Some("") => "sem rede".to_string(), Some(i) => format!("conectada ({i})"), None => "verificando…".into() };
+        let mut y = Self::buttons_y() + 60;
+        for line in [format!("Rede: {net}"), about()] {
+            self.font.draw(c, 24, y, 16, FG_DIM, &line);
+            y += 30;
+        }
+    }
+}
+
+/// "Sobre": versão do LangeOS, kernel e RAM (lidos do /proc).
+pub fn about() -> String {
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let mem_mb = std::fs::read_to_string("/proc/meminfo").ok()
+        .and_then(|m| m.lines().next()?.split_whitespace().nth(1)?.parse::<u64>().ok()).map_or(0, |kb| kb / 1024);
+    format!("LangeOS {} · kernel {} · RAM {mem_mb} MB", env!("CARGO_PKG_VERSION"), kernel.trim())
 }
 
 /// "sex, 27 nov 2026" (UTC). ponytail: sem fuso, igual ao relógio.
@@ -615,7 +669,7 @@ pub fn parse_notifs(reply: &str) -> Option<Vec<(String, String)>> {
 
 /// Pedido de ícones dos apps que ainda não têm (None se todos têm).
 pub fn icons_request(s: &Shell) -> Option<String> {
-    let missing: Vec<&str> = s.apps.iter().map(|a| a.component.as_str()).filter(|c| !s.icons.contains_key(*c)).collect();
+    let missing: Vec<&str> = s.apps.iter().map(|a| a.component.as_str()).filter(|c| *c != SETTINGS && !s.icons.contains_key(*c)).collect();
     (!missing.is_empty()).then(|| format!("icons {ICON} {}", missing.join(" ")))
 }
 
@@ -641,6 +695,7 @@ pub fn battery() -> Option<u8> {
 pub fn parse_apps(reply: &str) -> Option<Vec<AppEntry>> {
     let mut apps: Vec<AppEntry> = reply.strip_prefix("ok")?.split_whitespace().map(AppEntry::new).collect();
     apps.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+    apps.insert(0, AppEntry::new(SETTINGS));
     Some(apps)
 }
 
@@ -653,13 +708,13 @@ mod tests {
         assert_eq!(label_for("com.android.gallery3d/.app.GalleryActivity"), "Galeria");
         assert_eq!(label_for("com.example.photos3d/.Main"), "Photos");
         assert_eq!(label_for("org.lineageos.jelly/.MainActivity"), "Navegador");
-        assert_eq!(label_for("com.android.settings/.Settings"), "Configurações");
+        assert_eq!(label_for("com.android.settings/.Settings"), "Config. Android");
     }
 
     #[test]
     fn apps_reply() {
         let a = parse_apps("ok org.lineageos.jelly/.Main com.android.calendar/.Cal").unwrap();
-        assert_eq!(a.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(), ["Agenda", "Navegador"]);
+        assert_eq!(a.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(), ["Configurações", "Agenda", "Navegador"]);
         assert!(parse_apps("erro x").is_none());
     }
 
@@ -801,9 +856,10 @@ mod tests {
         let (w, h) = (1280, 800);
         let mut s = Shell::new();
         s.apps = parse_apps("ok com.android.settings/.Settings com.android.gallery3d/.app.GalleryActivity com.android.calendar/.AllInOneActivity org.lineageos.jelly/.MainActivity com.android.contacts/.Main com.android.deskclock/.DeskClock org.lineageos.eleven/.Main com.android.documentsui/.Launcher org.lineageos.etar/.Main com.android.camera2/.Camera").unwrap();
+        s.net = Some("eth0".into());
         s.recents = vec!["com.android.gallery3d/.app.GalleryActivity".into(), "com.android.settings/.Settings".into()];
         s.notifs = vec![("Atualização do sistema".into(), "LangeOS 0.1 pronto para instalar".into()), ("Agenda".into(), "Reunião às 15:00".into())];
-        for (m, panel, name) in [(Mode::Home, false, "home"), (Mode::Recents, false, "recents"), (Mode::Locked, false, "locked"), (Mode::Home, true, "panel"), (Mode::Locked, false, "pin")] {
+        for (m, panel, name) in [(Mode::Home, false, "home"), (Mode::Recents, false, "recents"), (Mode::Locked, false, "locked"), (Mode::Home, true, "panel"), (Mode::Locked, false, "pin"), (Mode::Settings, false, "settings")] {
             s.mode = m;
             s.panel = panel;
             if name == "pin" { s.open_pin(PinStep::Unlock); s.pin_input = "25".into(); } else { s.pin_step = None; }
@@ -816,13 +872,37 @@ mod tests {
     }
 
     #[test]
+    fn settings() {
+        let (w, h) = (1280, 800);
+        let mut s = Shell::new();
+        s.mode = Mode::Home;
+        s.apps = parse_apps("ok com.android.settings/.Settings").unwrap();
+        assert!(icons_request(&s).is_some_and(|r| !r.contains(SETTINGS)));
+        let (_, (x, y, cw, ch)) = s.grid(w, h)[0];
+        assert_eq!(s.tap(x + cw / 2, y + ch / 2, w, h), Action::Redraw);
+        assert_eq!(s.mode, Mode::Settings);
+        // volume no máximo arrastando na linha
+        s.touch_down(200.0, Shell::slider_y(1) as f64);
+        assert_eq!(s.touch_up(w as f64 - 10.0, Shell::slider_y(1) as f64, w, h), Action::Volume(VOL_MAX));
+        // botão do PIN abre o teclado
+        assert_eq!(s.tap(80, Shell::buttons_y(), w, h), Action::Redraw);
+        assert_eq!(s.pin_step, Some(PinStep::New));
+        s.pin_step = None;
+        // voltar sai p/ a tela inicial
+        let [back, _, _] = Shell::nav_buttons(w);
+        assert_eq!(s.tap(back, h as i32 - 10, w, h), Action::Redraw);
+        assert_eq!(s.mode, Mode::Home);
+        assert!(about().starts_with("LangeOS "));
+    }
+
+    #[test]
     fn draws_all_modes() {
         let (w, h) = (640, 480);
         let mut px = vec![0u32; w * h];
         let mut s = Shell::new();
         s.apps = parse_apps("ok com.android.settings/.Settings").unwrap();
         s.notifs = vec![("Título".into(), "texto".into())];
-        for (m, panel) in [(Mode::Locked, false), (Mode::Home, false), (Mode::Recents, false), (Mode::App, true)] {
+        for (m, panel) in [(Mode::Locked, false), (Mode::Home, false), (Mode::Recents, false), (Mode::Settings, false), (Mode::App, true)] {
             s.mode = m;
             s.panel = panel;
             s.recents = vec!["com.android.settings/.Settings".into()];

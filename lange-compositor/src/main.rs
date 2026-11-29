@@ -897,7 +897,7 @@ fn main() {
             if req == "apps" {
                 apps_pending = false;
                 match shell::parse_apps(&reply) {
-                    Some(apps) if !apps.is_empty() && apps != app.shell.apps => {
+                    Some(apps) if apps.len() > 1 && apps != app.shell.apps => {
                         eprintln!("[compositor] {} apps", apps.len());
                         app.shell.apps = apps;
                         // posição de cada ícone (testes automáticos tocam por aqui)
