@@ -2,9 +2,12 @@
 # Baixa imagens Android arm64 do Waydroid (LineageOS 20 / Android 13) -> build/{system,vendor}.img
 # Canal OTA oficial do Waydroid; SHA-256 conferido. Uso: [ARCH=x86_64] ./fetch.sh
 # ARCH=x86_64: imagens x86_64 (teste rápido com KVM) -> build/x86_64/{system,vendor}.img
+# GAPPS=1: system com Google Play (imagem GAPPS do Waydroid) -> build[/x86_64]-gapps/. GMS não é distribuído
+# pelo LangeOS: o usuário baixa p/ si, como no Waydroid. Play pede registrar o aparelho (google.com/android/uncertified).
 set -euo pipefail
 cd "$(dirname "$0")"
 if [ "${ARCH:-arm64}" = x86_64 ]; then W=x86_64; B=build/x86_64; else W=arm64; B=build; fi
+V=VANILLA; [ -n "${GAPPS:-}" ] && { V=GAPPS; [ -f $B/vendor.img ] && mkdir -p $B-gapps && cp -n --reflink=auto $B/vendor.img $B-gapps/; B=$B-gapps; }
 mkdir -p $B
 get() { # $1=nome  $2=url OTA json
   [ -f "$B/$1.img" ] && return
@@ -14,6 +17,6 @@ get() { # $1=nome  $2=url OTA json
   python3 -c "import zipfile,sys;zipfile.ZipFile(sys.argv[1]).extract(sys.argv[2]+'.img',sys.argv[3])" "$B/$1.zip" "$1" "$B"
   rm "$B/$1.zip"
 }
-get system https://ota.waydro.id/system/lineage/waydroid_$W/VANILLA.json
+get system https://ota.waydro.id/system/lineage/waydroid_$W/$V.json
 get vendor https://ota.waydro.id/vendor/waydroid_$W/MAINLINE.json
 ls -la $B/*.img

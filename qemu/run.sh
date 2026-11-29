@@ -4,6 +4,7 @@
 # GPU=virgl: GPU 3D do host via virglrenderer (QEMU do apt, -display egl-headless). Padrão se o QEMU do apt existir; GPU= força 2D + Mesa em software.
 # VNC=n: tela em VNC na porta 5900+n (ex.: VNC=1 -> vncviewer :1), mouse vira toque.
 # ANDROID=1: + system/vendor do Waydroid (../android/fetch.sh) e container Android aberto no boot.
+# GAPPS=1: Android com Google Play (GAPPS=1 ../android/fetch.sh).
 # ARCH=x86_64: teste rápido no PC com KVM (kernel build/bzImage, imagens android/build/x86_64). ARM continua o alvo.
 # Apagar build/data.img zera os dados persistentes.
 set -euo pipefail
@@ -40,8 +41,8 @@ fi
 # VNC manda o mouse como ponteiro absoluto, que o multitouch ignora: tablet no lugar (um dedo só)
 [ -n "${VNC:-}" ] && GPU_DEV=("${GPU_DEV[@]/virtio-multitouch-$DEV/virtio-tablet-$DEV}")
 if [ -n "${ANDROID:-}" ]; then
-  A=../android/build${X86:+/x86_64}
-  [ -f $A/system.img ] && [ -f $A/vendor.img ] || { echo "falta imagem Android: rode ${X86:+ARCH=x86_64 }../android/fetch.sh" >&2; exit 1; }
+  A=../android/build${X86:+/x86_64}${GAPPS:+-gapps}
+  [ -f $A/system.img ] && [ -f $A/vendor.img ] || { echo "falta imagem Android: rode ${X86:+ARCH=x86_64 }${GAPPS:+GAPPS=1 }../android/fetch.sh" >&2; exit 1; }
   [ -f $A/data.img ] || mkfs.ext4 -q -F $A/data.img 4G  # esparso: ocupa só o usado
   DISKS=("$A/system.img,id=asys,readonly=on" "$A/vendor.img,id=avendor,readonly=on" "$A/data.img,id=adata")  # vdc/vdd/vde
   EXTRA_DEV=("${GPU_DEV[@]}")
