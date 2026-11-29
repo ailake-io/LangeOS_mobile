@@ -26,7 +26,7 @@ impl AppEntry {
 
 /// O que o compositor deve fazer depois de um toque no shell.
 #[derive(Debug, PartialEq)]
-pub enum Action { None, Redraw, Launch(String), Key(&'static str), Notifs, Volume(u8), SavePin, Close(String) }
+pub enum Action { None, Redraw, Launch(String), Key(&'static str), Notifs, Volume(u8), SavePin, Close(String), WifiConnect(String, String) }
 
 /// Nome curto a partir do pacote: com.android.gallery3d -> "Gallery". ponytail: sem o rótulo real do
 /// APK (precisaria ler resources.arsc); trocar quando o langedroid devolver o label.
@@ -181,7 +181,28 @@ pub struct Shell {
     pin_msg: &'static str,
     pin_fails: u32,
     pin_wait_until: Option<std::time::Instant>,
+    /// Wi-Fi (resposta do langedroid "wifi"); None = sem placa/sem resposta
+    pub wifi: Option<Wifi>,
+    /// teclado de senha do Wi-Fi aberto: (rede, digitado, maiúsculas)
+    pub kbd: Option<(String, String, bool)>,
 }
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Wifi { pub state: String, pub ssid: String, pub ip: String, pub nets: Vec<(String, bool)> }
+
+/// "ok ESTADO\x1fSSID\x1fIP\x1essid\x1f1\x1e..." (1 = rede com senha).
+pub fn parse_wifi(reply: &str) -> Option<Wifi> {
+    let body = reply.strip_prefix("ok ")?;
+    let mut parts = body.split('\x1e');
+    let mut st = parts.next()?.split('\x1f');
+    let (state, ssid, ip) = (st.next()?.into(), st.next().unwrap_or("").into(), st.next().unwrap_or("").into());
+    let nets = parts.filter_map(|n| { let (s, k) = n.split_once('\x1f')?; Some((s.to_string(), k == "1")) }).collect();
+    Some(Wifi { state, ssid, ip, nets })
+}
+
+/// Redes listadas nas Configurações (no máximo).
+const WIFI_ROWS: usize = 5;
+const KBD_ROWS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"];
 
 /// Passos do teclado do PIN: desbloquear, ou trocar (atual -> novo -> confirmar).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -200,7 +221,7 @@ pub const VOL_MAX: u8 = 15;
 
 impl Shell {
     pub fn new() -> Shell {
-        Shell { mode: Mode::Locked, apps: vec![], recents: vec![], font: Font::new(), down: None, page: 0, panel: false, notifs: vec![], brightness: 100, volume: 8, net: None, icons: Default::default(), pin: None, pin_step: None, pin_input: String::new(), pin_new: String::new(), pin_msg: "", pin_fails: 0, pin_wait_until: None }
+        Shell { mode: Mode::Locked, apps: vec![], recents: vec![], font: Font::new(), down: None, page: 0, panel: false, notifs: vec![], brightness: 100, volume: 8, net: None, icons: Default::default(), pin: None, pin_step: None, pin_input: String::new(), pin_new: String::new(), pin_msg: "", pin_fails: 0, pin_wait_until: None, wifi: None, kbd: None }
     }
 
     /// Shell recebe o toque (e não a janela Android)?
@@ -257,6 +278,9 @@ impl Shell {
         if self.pin_step.is_some() {
             if swipe { return Action::None; }
             return self.pin_tap(x as i32, y as i32, w, h);
+        }
+        if self.kbd.is_some() && self.mode == Mode::Settings && (y as i32) < h as i32 - NAV as i32 {
+            return if swipe { Action::None } else { self.kbd_tap(x as i32, y as i32, w, h) };
         }
         if self.panel {
             // painel: arrastar p/ cima ou tocar fora fecha
@@ -414,7 +438,9 @@ impl Shell {
             let hit = b.iter().position(|&cx| (x - cx).abs() < 60);
             return match (hit, self.mode) {
                 (Some(0), Mode::App) => Action::Key("back"),
+                (Some(0), Mode::Settings) if self.kbd.is_some() => { self.kbd = None; Action::Redraw }
                 (Some(0), Mode::Recents | Mode::Settings) | (Some(1), _) => {
+                    self.kbd = None;
                     let was_app = self.mode == Mode::App;
                     self.mode = Mode::Home;
                     if was_app { Action::Key("home") } else { Action::Redraw }
@@ -429,6 +455,12 @@ impl Shell {
             Mode::Recents => self.cards(w, h).into_iter().position(inside).map(|i| self.recents[i].clone()),
             Mode::Settings => {
                 if (y - Self::buttons_y()).abs() < 22 && x < BTN_W + 24 { self.open_pin(if self.pin.is_some() { PinStep::Current } else { PinStep::New }); return Action::Redraw; }
+                let nets = self.wifi.as_ref().map(|wf| wf.nets.clone()).unwrap_or_default();
+                if let Some((ssid, secure)) = nets.into_iter().take(WIFI_ROWS).enumerate().find(|(i, _)| inside(Self::wifi_row(*i, w))).map(|(_, n)| n) {
+                    if !secure { return Action::WifiConnect(ssid, String::new()); }
+                    self.kbd = Some((ssid, String::new(), false));
+                    return Action::Redraw;
+                }
                 None
             }
             Mode::App | Mode::Locked => None,
@@ -622,10 +654,94 @@ impl Shell {
         let pin_label = if self.pin.is_some() { "Alterar PIN" } else { "Definir PIN" };
         self.draw_buttons(c, &[pin_label]);
         let net = match self.net.as_deref() { Some("") => "sem rede".to_string(), Some(i) => format!("conectada ({i})"), None => "verificando…".into() };
-        let mut y = Self::buttons_y() + 60;
+        let wifi = match &self.wifi {
+            None => "sem placa".to_string(),
+            Some(wf) if wf.state == "COMPLETED" && !wf.ip.is_empty() => format!("{} ({})", wf.ssid, wf.ip),
+            Some(wf) if wf.state == "COMPLETED" => format!("{} (pegando endereço…)", wf.ssid),
+            Some(wf) if matches!(wf.state.as_str(), "ASSOCIATING" | "ASSOCIATED" | "4WAY_HANDSHAKE" | "GROUP_HANDSHAKE") => "conectando…".into(),
+            Some(wf) if wf.nets.is_empty() => "procurando redes…".into(),
+            Some(_) => "toque numa rede".into(),
+        };
+        self.font.draw(c, 24, Self::buttons_y() + 60, 16, FG, &format!("Wi-Fi: {wifi}"));
+        let nets = self.wifi.as_ref().map(|wf| wf.nets.clone()).unwrap_or_default();
+        for (i, (ssid, secure)) in nets.iter().take(WIFI_ROWS).enumerate() {
+            let (x, y, rw, rh) = Self::wifi_row(i, c.w);
+            c.rounded(x, y, rw, rh, 10, 0xff24_2d3a);
+            let name = self.font.fit(ssid, 16, rw - 90);
+            self.font.draw(c, x + 16, y + 26, 16, FG, &name);
+            if *secure { self.font.draw(c, x + rw - 70, y + 26, 13, FG_DIM, "senha"); }
+        }
+        let mut y = Self::wifi_row(WIFI_ROWS, c.w).1 + 20;
         for line in [format!("Rede: {net}"), about()] {
             self.font.draw(c, 24, y, 16, FG_DIM, &line);
             y += 30;
+        }
+        if self.kbd.is_some() { self.draw_kbd(c); }
+    }
+
+    /// Linha i da lista de redes Wi-Fi.
+    pub fn wifi_row(i: usize, w: usize) -> (i32, i32, i32, i32) { (16, Self::buttons_y() + 76 + i as i32 * 48, w as i32 - 32, 40) }
+
+    /// Teclas do teclado de senha: (rótulo, retângulo). Especiais: ⇧ ⌫ Cancelar espaço OK.
+    /// ponytail: só letras, números e espaço; símbolos (tecla ?123) quando alguém precisar.
+    pub fn kbd_keys(&self, w: usize, h: usize) -> Vec<(String, (i32, i32, i32, i32))> {
+        let shift = self.kbd.as_ref().is_some_and(|k| k.2);
+        let kw = (w as i32 - 12) / 10;
+        let kh = 48;
+        let y0 = h as i32 - NAV as i32 - 5 * (kh + 6) - 8;
+        let mut keys = vec![];
+        for (r, row) in KBD_ROWS.iter().enumerate() {
+            let n = row.chars().count() as i32;
+            let mut x = 6 + (10 - n) * kw / 2;
+            let y = y0 + r as i32 * (kh + 6);
+            if r == 3 { keys.push(("⇧".into(), (6, y, x - 6 - 4, kh))); }
+            for ch in row.chars() {
+                let l = if shift { ch.to_ascii_uppercase() } else { ch };
+                keys.push((l.to_string(), (x + 2, y, kw - 4, kh)));
+                x += kw;
+            }
+            if r == 3 { keys.push(("⌫".into(), (x + 4, y, w as i32 - 6 - x - 4, kh))); }
+        }
+        let y = y0 + 4 * (kh + 6);
+        let k5 = (w as i32 - 12) / 4;
+        keys.push(("Cancelar".into(), (6, y, k5 - 4, kh)));
+        keys.push(("espaço".into(), (6 + k5, y, 2 * k5 - 4, kh)));
+        keys.push(("OK".into(), (6 + 3 * k5, y, k5 - 4, kh)));
+        keys
+    }
+
+    fn kbd_tap(&mut self, x: i32, y: i32, w: usize, h: usize) -> Action {
+        let Some(label) = self.kbd_keys(w, h).into_iter().find(|(_, (rx, ry, rw, rh))| x >= *rx && y >= *ry && x < rx + rw && y < ry + rh).map(|k| k.0) else { return Action::None };
+        let Some((ssid, input, shift)) = self.kbd.as_mut() else { return Action::None };
+        match label.as_str() {
+            "⇧" => *shift = !*shift,
+            "⌫" => { input.pop(); }
+            "Cancelar" => self.kbd = None,
+            "espaço" => if input.len() < 63 { input.push(' ') },
+            "OK" => {
+                let a = Action::WifiConnect(ssid.clone(), input.clone());
+                self.kbd = None;
+                return a;
+            }
+            l => if input.len() < 63 { input.push_str(l) },
+        }
+        Action::Redraw
+    }
+
+    fn draw_kbd(&mut self, c: &mut Canvas) {
+        let Some((ssid, input, _)) = self.kbd.clone() else { return };
+        let keys = self.kbd_keys(c.w, c.h);
+        let top = keys[0].1.1 - 110;
+        c.rect(0, top, c.w as i32, c.h as i32 - NAV as i32 - top, 0xff10_1820);
+        let t = self.font.fit(&format!("Senha de {ssid}"), 17, c.w as i32 - 48);
+        self.font.draw(c, 24, top + 30, 17, FG, &t);
+        c.rounded(16, top + 44, c.w as i32 - 32, 44, 10, 0xff24_2d3a);
+        let shown = self.font.fit(&format!("{input}|"), 18, c.w as i32 - 64);
+        self.font.draw(c, 32, top + 73, 18, FG, &shown);
+        for (label, (x, y, kw, kh)) in keys {
+            c.rounded(x, y, kw, kh, 8, if label == "OK" { 0xff2f_6fb0 } else { 0xff2a_3442 });
+            let lw = self.font.width(&label, 18);
+            self.font.draw(c, x + (kw - lw) / 2, y + kh / 2 + 7, 18, FG, &label);
         }
     }
 }
@@ -893,6 +1009,32 @@ mod tests {
         assert_eq!(s.tap(back, h as i32 - 10, w, h), Action::Redraw);
         assert_eq!(s.mode, Mode::Home);
         assert!(about().starts_with("LangeOS "));
+    }
+
+    #[test]
+    fn wifi_password() {
+        let (w, h) = (1280, 800);
+        let mut s = Shell::new();
+        s.mode = Mode::Settings;
+        s.wifi = parse_wifi("ok SCANNING\x1f\x1f\x1eCafe\x1f0\x1eLange Teste\x1f1");
+        assert_eq!(s.wifi.as_ref().unwrap().nets, vec![("Cafe".into(), false), ("Lange Teste".into(), true)]);
+        let row = |i| { let (x, y, rw, rh) = Shell::wifi_row(i, w); (x + rw / 2, y + rh / 2) };
+        // rede aberta conecta direto; com senha abre o teclado
+        let (x, y) = row(0);
+        assert_eq!(s.tap(x, y, w, h), Action::WifiConnect("Cafe".into(), String::new()));
+        let (x, y) = row(1);
+        assert_eq!(s.tap(x, y, w, h), Action::Redraw);
+        let key = |s: &Shell, l: &str| { let (_, (x, y, kw, kh)) = s.kbd_keys(w, h).into_iter().find(|k| k.0 == l).unwrap(); (x + kw / 2, y + kh / 2) };
+        for l in ["⇧", "S", "⇧", "e", "n", "h", "a", "1", "2", "x", "⌫", "3"] {
+            let (x, y) = key(&s, l);
+            s.touch_down(x as f64, y as f64);
+            assert_eq!(s.touch_up(x as f64, y as f64, w, h), Action::Redraw, "{l}");
+        }
+        let (x, y) = key(&s, "OK");
+        s.touch_down(x as f64, y as f64);
+        assert_eq!(s.touch_up(x as f64, y as f64, w, h), Action::WifiConnect("Lange Teste".into(), "Senha123".into()));
+        assert!(s.kbd.is_none());
+        assert_eq!(parse_wifi("erro sem placa"), None);
     }
 
     #[test]

@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 # QEMU anterior vivo usando os mesmos discos = log misturado. Aborta em vez de gerar resultado falso.
 if pgrep -f "android/build[^ ]*/data.img" >/dev/null; then echo "ERRO: outro QEMU rodando"; exit 2; fi
 Q=$PWD/build/qmp.sock; rm -f "$Q" build/touch-*
-rm -f build/audio.wav; AUDIO=${AUDIO:-wav:$PWD/build/audio.wav} QMP=$Q QUIET= ANDROID=1 ../qemu/run.sh "${1:-600}" > build/boot.log 2>&1 &
+rm -f build/audio.wav; AUDIO=${AUDIO:-wav:$PWD/build/audio.wav} QMP=$Q QUIET= ANDROID=1 WIFI_AP=1 ../qemu/run.sh "${1:-600}" > build/boot.log 2>&1 &
 qpid=$!
 # Etapa 7 (toque): quando o Android termina o boot, puxa a barra de notificações com swipe no
 # virtio-tablet e compara screendumps do QEMU antes/depois.
@@ -42,6 +42,16 @@ while kill -0 $qpid 2>/dev/null; do
     python3 qmp.py "$Q" tap 0.5 "$(python3 -c "print(776/800)")" && sleep 2
     read -r _ _ _ sx sy <<<"$(grep -aoE 'compositor\] icone Configurações [0-9]+ [0-9]+' build/boot.log | head -1)"
     python3 qmp.py "$Q" tap "$(python3 -c "print($sx/1280)")" "$(python3 -c "print($sy/800)")" && sleep 3
+    # Wi-Fi: rede simulada LangeTeste (WIFI_AP) -> senha no teclado da tela -> Android pega IP 192.168.77.x
+    tapxy() { python3 qmp.py "$Q" tap "$(python3 -c "print($1/1280)")" "$(python3 -c "print($2/800)")"; }
+    for _ in $(seq 24); do grep -aq 'wifi rede LangeTeste' build/boot.log && break; sleep 5; done
+    read -r _ _ _ _ wx wy <<<"$(grep -aoE 'compositor\] wifi rede LangeTeste [0-9]+ [0-9]+' build/boot.log | tail -1)"
+    [ -n "${wx:-}" ] && tapxy "$wx" "$wy" && sleep 3
+    for k in s e n h a 1 2 3 4 5 OK; do
+      read -r _ _ _ kx ky <<<"$(grep -aoE "compositor\] tecla $k [0-9]+ [0-9]+" build/boot.log | tail -1)"
+      [ -n "${kx:-}" ] && tapxy "$kx" "$ky" && sleep 0.5
+    done
+    for _ in $(seq 36); do grep -aq 'wifi: COMPLETED LangeTeste 192.168.77' build/boot.log && break; sleep 5; done
     python3 qmp.py "$Q" quit 2>/dev/null; break
   fi
   sleep 5
@@ -94,6 +104,7 @@ print(max(map(abs,a),default=0))" 2>/dev/null || echo 0)
   app_commits=$(sed -n '/launch com.android.gallery3d/,$p' build/boot.log | grep -aoE 'compositor\] 10s: commits=[0-9]+' | cut -d= -f2 | paste -sd+ | bc)
   [ "${app_commits:-0}" -ge 3 ] && echo "OK    app Android desenha na tela (${app_commits} quadros)" || { echo "FALTA app Android desenhar (${app_commits:-0} quadros; GPU=virgl?)"; fail=1; }
   grep -aq 'key back -> ok home' build/boot.log && echo "OK    voltar no app volta à tela inicial nativa" || { echo "FALTA voltar no app voltar à tela inicial nativa"; fail=1; }
+  grep -aq 'wifi: COMPLETED LangeTeste 192.168.77' build/boot.log && echo "OK    Wi-Fi conecta (senha no teclado, Android pega IP)" || { echo "FALTA Wi-Fi conectar ($(grep -aoE 'langedroid\] wifi[^\r]*|compositor\] wifi: [^\r]*' build/boot.log | tail -2 | tr '\n' ' '))"; fail=1; }
   grep -aq 'shell Redraw (modo Settings' build/boot.log && echo "OK    Configurações nativas abrem" || { echo "FALTA Configurações nativas abrirem"; fail=1; }
   grep -aq 'launch com.android.gallery3d/[^ ]* -> ok' build/boot.log && echo "OK    launcher nativa abriu a Galeria (langedroid launch)" || { echo "FALTA launcher nativa abrir a Galeria"; fail=1; }
   [ "$touch_diff" -ge 2 ] && echo "OK    toque muda a tela (${touch_diff}% mudou; android/build/touch-post.png)" || { echo "FALTA toque muda a tela (${touch_diff}% mudou)"; fail=1; }

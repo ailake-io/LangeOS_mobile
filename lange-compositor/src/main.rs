@@ -648,6 +648,12 @@ impl App {
                 }
                 Action::Volume(v) => { self.requests.push(format!("volume {v}")); self.dirty = true; }
                 Action::Close(c) => { self.requests.push(format!("stop {c}")); self.dirty = true; }
+            Action::WifiConnect(ssid, psk) => {
+                let hex: String = ssid.bytes().map(|b| format!("{b:02x}")).collect();
+                eprintln!("[compositor] wifi: conectando em {ssid}");
+                self.requests.push(format!("wifi-connect {hex} {psk}"));
+                self.dirty = true;
+            }
             }
         }
     }
@@ -839,6 +845,9 @@ fn main() {
     let (req_tx, resp_rx) = shell_client();
     // lista de apps: pede até o Android responder (boot leva minutos no QEMU)
     let (mut apps_asked, mut apps_pending) = (Instant::now() - Duration::from_secs(60), false);
+    // Wi-Fi: só com as Configurações abertas (scan gasta bateria)
+    let mut kbd_logged = false;
+    let (mut wifi_asked, mut wifi_pending) = (Instant::now() - Duration::from_secs(60), false);
     let (mut icons_asked, mut icons_pending) = (Instant::now() - Duration::from_secs(60), false);
     // diagnóstico do toque (android/test-android.sh): quadro antes do 1º toque e ~4 s após soltar
     let (mut pre_touch_saved, mut post_touch_at) = (false, None::<Instant>);
@@ -892,7 +901,15 @@ fn main() {
             icons_asked = Instant::now();
             icons_pending = req_tx.send(r).is_ok();
         }
+        if app.shell.mode == Mode::Settings && !wifi_pending && wifi_asked.elapsed() >= Duration::from_secs(4) {
+            wifi_asked = Instant::now();
+            wifi_pending = req_tx.send("wifi".into()).is_ok();
+        }
         for r in app.requests.drain(..) { let _ = req_tx.send(r); }
+        // teclado de senha abriu: posição das teclas (testes automáticos tocam por aqui)
+        if kbd_logged != app.shell.kbd.is_some() && { kbd_logged = !kbd_logged; kbd_logged } {
+            for (l, (x, y, w, h)) in app.shell.kbd_keys(screen.w, screen.h) { eprintln!("[compositor] tecla {l} {} {}", x + w / 2, y + h / 2); }
+        }
         while let Ok((req, reply)) = resp_rx.try_recv() {
             if req == "apps" {
                 apps_pending = false;
@@ -920,6 +937,20 @@ fn main() {
             } else if req == "net" {
                 let net = reply.strip_prefix("ok").map(|i| i.trim().to_string());
                 if net.is_some() && net != app.shell.net { app.shell.net = net; app.dirty = true; }
+            } else if req == "wifi" {
+                wifi_pending = false;
+                let wf = shell::parse_wifi(&reply);
+                if wf != app.shell.wifi {
+                    if let Some(w) = &wf && app.shell.wifi.as_ref().is_none_or(|o| (&o.state, &o.ip, &o.nets) != (&w.state, &w.ip, &w.nets)) {
+                        eprintln!("[compositor] wifi: {} {} {} redes={}", w.state, w.ssid, w.ip, w.nets.len());
+                        for (i, (ssid, _)) in w.nets.iter().enumerate().take(5) {
+                            let (x, y, rw, rh) = shell::Shell::wifi_row(i, screen.w);
+                            eprintln!("[compositor] wifi rede {ssid} {} {}", x + rw / 2, y + rh / 2);
+                        }
+                    }
+                    app.shell.wifi = wf;
+                    app.dirty = true;
+                }
             } else if req == "notifs" {
                 if !reply.starts_with("ok") { eprintln!("[compositor] notifs: {reply}"); }
                 if let Some(n) = shell::parse_notifs(&reply) { app.shell.notifs = n; app.dirty = true; }
@@ -928,7 +959,7 @@ fn main() {
                 app.shell.mode = Mode::Home; // saiu do app: tela inicial nativa, não a launcher do Android
                 app.dirty = true;
             } else if reply.starts_with("erro") {
-                eprintln!("[compositor] {req}: {reply}");
+                eprintln!("[compositor] {}: {reply}", if req.starts_with("wifi-connect") { "wifi-connect" } else { &req });  // senha fora do log
             }
         }
         // ponytail: sem vblank; quadro no máximo a cada FRAME (limita o custo do readback no QEMU)

@@ -6,6 +6,7 @@
 # VNC=n: tela em VNC na porta 5900+n (ex.: VNC=1 -> vncviewer :1), mouse vira toque.
 # ANDROID=1: + system/vendor do Waydroid (../android/fetch.sh) e container Android aberto no boot.
 # GAPPS=1: Android com Google Play (GAPPS=1 ../android/fetch.sh).
+# WIFI_AP=1: rede Wi-Fi simulada p/ testar (ver abaixo).
 # ARCH=x86_64: teste rápido no PC com KVM (kernel build/bzImage, imagens android/build/x86_64). ARM continua o alvo.
 # Apagar build/data.img zera os dados persistentes.
 set -euo pipefail
@@ -28,6 +29,9 @@ cp ../langedroid/target/$T/release/langedroid "$R/bin/langedroid"
 cp ../lange-compositor/target/$T/release/lange-compositor "$R/bin/lange-compositor"
 cc() { $GCC -static -Os -o "$R/bin/$1" "$1.c"; }
 cc heartbeat; cc memhog; cc droid-payload
+# Wi-Fi: wpa_supplicant + iw + busybox do Alpine (musl dinâmico: ld-musl e libs vão junto)
+WA=$([ -n "$X86" ] && echo x86_64 || echo aarch64)
+./fetch-wifi.sh $WA build/wifi-$WA && cp -a build/wifi-$WA/. "$R/"
 printf '/dev/vdb /data ext4 rw\ntmpfs /run tmpfs rw\n' > "$R/etc/lange/fstab"
 S=$R/etc/lange/services
 printf 'exec=/bin/heartbeat\nrestart=always\n' > "$S/00-heartbeat.svc"
@@ -87,6 +91,14 @@ if [ -n "${ANDROID:-}" ]; then
   rm -f "$S"/{00-heartbeat,50-memhog,90-flagship-only}.svc  # sem ruído no log do Android
 else
   printf 'exec=/bin/langedroid daemon --idle-freeze %s\n' "${IDLE_FREEZE:-30}" > "$S/20-langedroid.svc"
+fi
+# WIFI_AP=1: ponto de acesso simulado no 2º rádio do mac80211_hwsim (wlan1): rede "LangeTeste",
+# senha "senha12345", DHCP 192.168.77.x. O wlan0 é o Wi-Fi do aparelho (vai p/ o Android).
+if [ -n "${WIFI_AP:-}" ]; then
+  printf 'interface=wlan1\ndriver=nl80211\nssid=LangeTeste\nhw_mode=g\nchannel=6\nwpa=2\nwpa_passphrase=senha12345\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\n' > "$R/etc/lange/hostapd.conf"
+  printf 'start 192.168.77.10\nend 192.168.77.20\ninterface wlan1\nlease_file /run/udhcpd.leases\noption router 192.168.77.1\noption subnet 255.255.255.0\n' > "$R/etc/lange/udhcpd.conf"
+  printf 'b=/bin/busybox\n$b ip addr add 192.168.77.1/24 dev wlan1\n$b ip link set wlan1 up\n/usr/sbin/hostapd -B /etc/lange/hostapd.conf\n$b touch /run/udhcpd.leases\nexec /bin/busybox-extras udhcpd -f /etc/lange/udhcpd.conf\n' > "$R/etc/lange/wifi-ap.sh"
+  printf 'exec=/bin/busybox sh /etc/lange/wifi-ap.sh\nrestart=never\n' > "$S/05-wifi-ap.svc"
 fi
 printf 'exec=/bin/heartbeat\nmin_profile=flagship\n' > "$S/90-flagship-only.svc"
 if [ -n "${POWEROFF:-}" ]; then  # POWEROFF=N: desliga após N s (teste automatizado)

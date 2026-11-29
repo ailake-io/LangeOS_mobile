@@ -19,6 +19,8 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
+mod wifi;
+
 const SOCK: &str = "/run/langedroid.sock";
 const SHELL_SOCK: &str = "/run/langedroid-shell.sock";
 /// uid do lange-compositor (ver COMPOSITOR_UID lá)
@@ -465,6 +467,12 @@ impl Container {
                 Ok(()) => eprintln!("[langedroid] rede: eth0 -> container"),
                 Err(e) => eprintln!("[langedroid] rede: {e}"),
             }
+            if fs::read_dir("/sys/class/ieee80211").is_ok_and(|mut d| d.next().is_some()) {
+                match wifi::give(child.id()) {
+                    Ok(()) => eprintln!("[langedroid] wifi: rádio -> container ({})", wifi::IFACE),
+                    Err(e) => eprintln!("[langedroid] wifi: {e}"),
+                }
+            }
         }
         self.child = Some(child);
         self.state = State::Running;
@@ -652,6 +660,8 @@ impl Container {
             "net" => self.android_init().ok_or("sem init do container".to_string())
                 .and_then(|p| fs::read_to_string(format!("/proc/{p}/net/fib_trie")).map_err(|e| e.to_string()))
                 .map(|t| if has_ipv4(&t) { "on".into() } else { String::new() }),
+            "wifi" => wifi::status(),
+            "wifi-connect" => wifi::connect(arg).map(|_| String::new()),
             "volume" if arg.parse::<u8>().is_ok_and(|v| v <= 15) =>
                 self.android_cmd(&["media_session", "volume", "--stream", "3", "--set", arg]).map(|_| {
                     // bipe no volume novo: confirma p/ o usuário (e o teste ouve a saída de áudio)
@@ -828,7 +838,7 @@ fn serve_one(l: &UnixListener, allowed: u32, f: &mut dyn FnMut(&str) -> String) 
             format!("ok ({})", reply.split('\x1e').filter(|e| !e.trim_start_matches("ok").trim().is_empty()).count())
         } else { reply.chars().take(200).collect() };
         // pedido de ícones lista todos os apps: no log só o verbo
-        eprintln!("[langedroid] {} -> {shown}", if verb == "icons" { verb } else { line.trim() });
+        eprintln!("[langedroid] {} -> {shown}", if matches!(verb, "icons" | "wifi-connect") { verb } else { line.trim() });
         let _ = writeln!(&s, "{reply}");
     }
     true
