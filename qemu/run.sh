@@ -6,6 +6,7 @@
 # VNC=n: tela em VNC na porta 5900+n (ex.: VNC=1 -> vncviewer :1), mouse vira toque.
 # ANDROID=1: + system/vendor do Waydroid (../android/fetch.sh) e container Android aberto no boot.
 # GAPPS=1: Android com Google Play (GAPPS=1 ../android/fetch.sh).
+# SCREEN_OFF=s: tela apaga após s sem toque (0 = nunca; padrão 60).
 # WIFI_AP=1: rede Wi-Fi simulada p/ testar (ver abaixo).
 # ARCH=x86_64: teste rápido no PC com KVM (kernel build/bzImage, imagens android/build/x86_64). ARM continua o alvo.
 # Apagar build/data.img zera os dados persistentes.
@@ -86,7 +87,7 @@ if [ -n "${ANDROID:-}" ]; then
   MEM=${MEM:-3072}
   # QMP=caminho: socket de controle do QEMU (testes injetam toque e tiram screendump)
   # compositor sobe antes do container (10 < 20); screenshot em /data p/ o teste extrair
-  printf 'exec=/bin/lange-compositor --socket /run/lange/wayland-0 --screenshot /data/compositor/screen.ppm\n' > "$S/10-compositor.svc"
+  printf 'exec=/bin/lange-compositor --socket /run/lange/wayland-0 --screenshot /data/compositor/screen.ppm --screen-off %s\n' "${SCREEN_OFF:-60}" > "$S/10-compositor.svc"
   CMDLINE_EXTRA="printk.devkmsg=on androidboot.selinux=permissive"  # sem ratelimit: logs do init Android completos
   rm -f "$S"/{00-heartbeat,50-memhog,90-flagship-only}.svc  # sem ruído no log do Android
 else

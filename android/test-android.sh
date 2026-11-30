@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 # QEMU anterior vivo usando os mesmos discos = log misturado. Aborta em vez de gerar resultado falso.
 if pgrep -f "android/build[^ ]*/data.img" >/dev/null; then echo "ERRO: outro QEMU rodando"; exit 2; fi
 Q=$PWD/build/qmp.sock; rm -f "$Q" build/touch-*
-rm -f build/audio.wav; AUDIO=${AUDIO:-wav:$PWD/build/audio.wav} QMP=$Q QUIET= ANDROID=1 WIFI_AP=1 ../qemu/run.sh "${1:-600}" > build/boot.log 2>&1 &
+rm -f build/audio.wav; AUDIO=${AUDIO:-wav:$PWD/build/audio.wav} QMP=$Q QUIET= ANDROID=1 WIFI_AP=1 SCREEN_OFF=${SCREEN_OFF:-90} ../qemu/run.sh "${1:-600}" > build/boot.log 2>&1 &
 qpid=$!
 # Etapa 7 (toque): quando o Android termina o boot, puxa a barra de notificações com swipe no
 # virtio-tablet e compara screendumps do QEMU antes/depois.
@@ -17,6 +17,8 @@ while kill -0 $qpid 2>/dev/null; do
   if [ -n "$icon" ]; then
     sleep 20
     read -r _ _ _ x y <<<"$icon"
+    # tela pode ter apagado no boot (SCREEN_OFF): toque acende (na tela de bloqueio não faz nada)
+    python3 qmp.py "$Q" tap 0.5 0.5 && sleep 2
     # sistema começa bloqueado: deslizar p/ cima desbloqueia
     python3 qmp.py "$Q" swipe 0.5 0.8 0.5 0.3 && sleep 3
     # coordenadas em fração da tela (1280x800 no QEMU)
@@ -52,6 +54,9 @@ while kill -0 $qpid 2>/dev/null; do
       [ -n "${kx:-}" ] && tapxy "$kx" "$ky" && sleep 0.5
     done
     for _ in $(seq 36); do grep -aq 'wifi: COMPLETED LangeTeste 192.168.77' build/boot.log && break; sleep 5; done
+    # energia: sem toque a tela apaga (SCREEN_OFF s); um toque acende (e não vira clique)
+    for _ in $(seq 30); do grep -aq 'compositor\] tela apagada' build/boot.log && break; sleep 5; done
+    python3 qmp.py "$Q" tap 0.5 0.5 && sleep 3
     python3 qmp.py "$Q" quit 2>/dev/null; break
   fi
   sleep 5
@@ -105,6 +110,8 @@ print(max(map(abs,a),default=0))" 2>/dev/null || echo 0)
   [ "${app_commits:-0}" -ge 3 ] && echo "OK    app Android desenha na tela (${app_commits} quadros)" || { echo "FALTA app Android desenhar (${app_commits:-0} quadros; GPU=virgl?)"; fail=1; }
   grep -aq 'key back -> ok home' build/boot.log && echo "OK    voltar no app volta à tela inicial nativa" || { echo "FALTA voltar no app voltar à tela inicial nativa"; fail=1; }
   grep -aq 'wifi: COMPLETED LangeTeste 192.168.77' build/boot.log && echo "OK    Wi-Fi conecta (senha no teclado, Android pega IP)" || { echo "FALTA Wi-Fi conectar ($(grep -aoE 'langedroid\] wifi[^\r]*|compositor\] wifi: [^\r]*' build/boot.log | tail -2 | tr '\n' ' '))"; fail=1; }
+  grep -aq 'compositor\] bateria 50%' build/boot.log && echo "OK    bateria lida do power_supply (50%)" || { echo "FALTA bateria ($(grep -ao 'compositor\] bateria [^ ]*' build/boot.log | head -1))"; fail=1; }
+  grep -aq 'compositor\] tela apagada' build/boot.log && grep -aq 'compositor\] tela acesa' build/boot.log && echo "OK    tela apaga sem toque e acende com toque" || { echo "FALTA tela apagar/acender"; fail=1; }
   grep -aq 'shell Redraw (modo Settings' build/boot.log && echo "OK    Configurações nativas abrem" || { echo "FALTA Configurações nativas abrirem"; fail=1; }
   grep -aq 'launch com.android.gallery3d/[^ ]* -> ok' build/boot.log && echo "OK    launcher nativa abriu a Galeria (langedroid launch)" || { echo "FALTA launcher nativa abrir a Galeria"; fail=1; }
   [ "$touch_diff" -ge 2 ] && echo "OK    toque muda a tela (${touch_diff}% mudou; android/build/touch-post.png)" || { echo "FALTA toque muda a tela (${touch_diff}% mudou)"; fail=1; }

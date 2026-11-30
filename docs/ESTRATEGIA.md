@@ -39,7 +39,7 @@ Revisão do Blueprint e plano prático. Data: 2026-11-26.
 | 7d | Áudio: ALSA direto (HAL do Waydroid aponta p/ `hw:0`, sem PulseAudio); QEMU Intel HDA | bipe do volume sai no WAV do QEMU | ✅ x86 + ARM |
 | 7e | Configurações nativas do LangeOS (brilho, volume, PIN, rede, sobre) | app nativo no QEMU | ✅ rede só mostra o estado (escolher Wi-Fi vem na 7f) |
 | 7f | Wi-Fi (`mac80211_hwsim` no QEMU, wpa_supplicant, ponte p/ o Android) | conectar numa rede simulada | ✅ x86: senha no teclado da tela, Android pega IP por DHCP (placa vira eth1). ARM e símbolos no teclado pendentes |
-| 7g | Energia: bateria (`power_supply`), suspensão, tela apaga | teste com bateria simulada | |
+| 7g | Energia: bateria (`power_supply`), suspensão, tela apaga | teste com bateria simulada | ✅ x86: bateria `test_power` na barra, tela apaga+bloqueia após `SCREEN_OFF` s, toque acende; suspensão real (`/sys/power/state`) fica p/ o aparelho (fonte de despertar) |
 | 7h | Sensores (rotação, proximidade) e vibração: HAL Rust no lugar dos stubs | eventos simulados chegam ao Android | |
 | 7i | Telefonia: modem via RIL do aparelho; no PC só modem simulado | chamada/SMS simulados | |
 | 7j | Atualização OTA A/B do `/system` EROFS | atualizar e voltar no QEMU | |

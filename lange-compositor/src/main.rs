@@ -752,13 +752,16 @@ fn main() {
     let mut socket = "/run/lange/wayland-0".to_string();
     let mut want = None;
     let mut shot: Option<String> = None;
+    // tela apaga (e bloqueia) após N s sem toque; 0 = nunca
+    let mut off_after = Duration::from_secs(60);
     let mut it = env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--socket" => socket = it.next().expect("--socket CAMINHO"),
             "--size" => want = Some(parse_size(&it.next().unwrap_or_default()).expect("--size LxA")),
             "--screenshot" => shot = it.next(),
-            o => { eprintln!("uso: lange-compositor [--socket CAMINHO] [--size LxA] [--screenshot ARQ.ppm] ({o}?)"); std::process::exit(2) }
+            "--screen-off" => off_after = Duration::from_secs(it.next().and_then(|n| n.parse().ok()).expect("--screen-off SEGUNDOS")),
+            o => { eprintln!("uso: lange-compositor [--socket CAMINHO] [--size LxA] [--screenshot ARQ.ppm] [--screen-off S] ({o}?)"); std::process::exit(2) }
         }
     }
 
@@ -855,6 +858,8 @@ fn main() {
     let (mut stat_at, mut renders, mut render_time, mut last_commits) = (Instant::now(), 0u32, Duration::ZERO, 0u32);
     let mut last_shot = Instant::now() - Duration::from_secs(10);
     let mut last_frame = Instant::now() - FRAME;
+    let (mut last_input, mut screen_off, mut waking) = (Instant::now(), false, false);
+    eprintln!("[compositor] bateria {}", shell::battery().map_or("ausente".into(), |b| format!("{b}%")));
     let mut best_lit = 0usize; // quadro mais "aceso" já visto -> <screenshot>-max.ppm (diagnóstico)
     let mut clients = Vec::new();
     loop {
@@ -873,6 +878,17 @@ fn main() {
         let _ = display.dispatch_clients(&mut app);
         if let Some(t) = &mut tablet {
             for ev in t.read(screen.w, screen.h) {
+                last_input = Instant::now();
+                // tela apagada: o 1º toque (até soltar) só acende, não vira clique
+                if screen_off || waking {
+                    if screen_off && matches!(ev, TouchEv::Down(..)) {
+                        (screen_off, waking, app.dirty) = (false, true, true);
+                        backlight(true);
+                        eprintln!("[compositor] tela acesa");
+                    }
+                    if matches!(ev, TouchEv::Up(_)) { waking = false; }
+                    continue;
+                }
                 if let Some(p) = &shot {
                     if matches!(ev, TouchEv::Down(..)) && !pre_touch_saved {
                         pre_touch_saved = true;
@@ -963,7 +979,18 @@ fn main() {
             }
         }
         // ponytail: sem vblank; quadro no máximo a cada FRAME (limita o custo do readback no QEMU)
-        if app.dirty && last_frame.elapsed() >= FRAME {
+        if !screen_off && !off_after.is_zero() && last_input.elapsed() >= off_after && app.shell.pin_step.is_none() {
+            // ponytail: só apaga e bloqueia; suspender (/sys/power/state) precisa de fonte de despertar do aparelho real
+            screen_off = true;
+            app.shell.mode = Mode::Locked;
+            app.shell.panel = false;
+            app.shell.kbd = None;
+            screen.fb.fill(0xff00_0000);
+            screen.present();
+            backlight(false);
+            eprintln!("[compositor] tela apagada (bateria {})", shell::battery().map_or("ausente".into(), |b| format!("{b}%")));
+        }
+        if app.dirty && !screen_off && last_frame.elapsed() >= FRAME {
             app.dirty = false;
             last_frame = Instant::now();
             let t = Instant::now();
@@ -1060,4 +1087,11 @@ mod tests {
     }
     #[test]
     fn size_arg() { assert_eq!(parse_size("720x1280"), Some((720, 1280))); assert_eq!(parse_size("x"), None); }
+}
+
+/// Luz da tela (aparelho real; o QEMU não tem /sys/class/backlight): bl_power 0 = acesa, 4 = apagada.
+fn backlight(on: bool) {
+    for e in fs::read_dir("/sys/class/backlight").into_iter().flatten().flatten() {
+        let _ = fs::write(e.path().join("bl_power"), if on { "0" } else { "4" });
+    }
 }
