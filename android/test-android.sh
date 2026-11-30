@@ -110,6 +110,7 @@ print(max(map(abs,a),default=0))" 2>/dev/null || echo 0)
   [ "${app_commits:-0}" -ge 3 ] && echo "OK    app Android desenha na tela (${app_commits} quadros)" || { echo "FALTA app Android desenhar (${app_commits:-0} quadros; GPU=virgl?)"; fail=1; }
   grep -aq 'key back -> ok home' build/boot.log && echo "OK    voltar no app volta à tela inicial nativa" || { echo "FALTA voltar no app voltar à tela inicial nativa"; fail=1; }
   grep -aq 'wifi: COMPLETED LangeTeste 192.168.77' build/boot.log && echo "OK    Wi-Fi conecta (senha no teclado, Android pega IP)" || { echo "FALTA Wi-Fi conectar ($(grep -aoE 'langedroid\] wifi[^\r]*|compositor\] wifi: [^\r]*' build/boot.log | tail -2 | tr '\n' ' '))"; fail=1; }
+  grep -aq 'langedroid\] vibrar [1-9]' build/boot.log && echo "OK    vibração chega do Android ($(grep -ao 'vibrar [0-9]* ms' build/boot.log | head -1))" || { echo "FALTA vibração"; fail=1; }
   grep -aq 'compositor\] bateria 50%' build/boot.log && echo "OK    bateria lida do power_supply (50%)" || { echo "FALTA bateria ($(grep -ao 'compositor\] bateria [^ ]*' build/boot.log | head -1))"; fail=1; }
   grep -aq 'compositor\] tela apagada' build/boot.log && grep -aq 'compositor\] tela acesa' build/boot.log && echo "OK    tela apaga sem toque e acende com toque" || { echo "FALTA tela apagar/acender"; fail=1; }
   grep -aq 'shell Redraw (modo Settings' build/boot.log && echo "OK    Configurações nativas abrem" || { echo "FALTA Configurações nativas abrirem"; fail=1; }

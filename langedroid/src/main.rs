@@ -19,6 +19,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
+mod hw;
 mod wifi;
 
 const SOCK: &str = "/run/langedroid.sock";
@@ -273,6 +274,7 @@ fn enter_rootfs(root: &str, binds: &[(String, String)], wayland_dir: Option<&str
     }
     mnt("proc", &format!("{root}/proc"), "proc", MS_NOSUID | MS_NOEXEC, "")?;
     mnt("sysfs", &format!("{root}/sys"), "sysfs", MS_NOSUID | MS_NOEXEC, "")?;
+    hw::container_mounts(root)?;
     // getcon()/selinux_status_open() do servicemanager precisam disso; kernel sem SELinux = ignora
     let _ = mnt("selinuxfs", &format!("{root}/sys/fs/selinux"), "selinuxfs", MS_NOSUID | MS_NOEXEC, "");
     // pivot_root(".", "."): empilha raiz antiga sob a nova; umount lazy a remove.
@@ -474,6 +476,7 @@ impl Container {
                 }
             }
         }
+        if self.rootfs.is_some() { hw::spawn(child.id()); }
         self.child = Some(child);
         self.state = State::Running;
         Ok(())
@@ -666,6 +669,8 @@ impl Container {
                 self.android_cmd(&["media_session", "volume", "--stream", "3", "--set", arg]).map(|_| {
                     // bipe no volume novo: confirma p/ o usuário (e o teste ouve a saída de áudio)
                     if let Err(e) = self.android_run("/system/bin/app_process64", &["/system/bin", "LangeIcons", "beep"]) { eprintln!("[langedroid] bipe: {e}"); }
+                    // toque de vibração junto (HAL de vibração do Android -> hw.rs)
+                    if let Err(e) = self.android_cmd(&["vibrator_manager", "synced", "oneshot", "40"]) { eprintln!("[langedroid] vibrar: {e}"); }
                     String::new()
                 }),
             // ícones reais: o Android renderiza (vetor/adaptativo) via app_process; arg = "TAM comp1 comp2 ..."

@@ -68,8 +68,9 @@ if [ -n "${ANDROID:-}" ]; then
   GFX_PROPS='--prop ro.hardware.egl=mesa --prop ro.hardware.gralloc=minigbm_gbm_mesa --prop gralloc.gbm.device=/dev/dri/renderD128 '
   # kernel mainline não tem ashmem (removido na 5.18): libcutils usa memfd (HWC/FMQ, zygote)
   GFX_PROPS+='--prop sys.use_memfd=true '
-  # sem ponte de sensores ainda (HAL Rust, §4B): HAL do Waydroid registra stubs em vez de sair.
-  # Sem isso SensorService espera p/ sempre e o Watchdog mata o system_server.
+  # sem ponte de sensores ainda: o serviço de sensores do Waydroid é só stub (não carrega módulo).
+  # Sem stub o SensorService espera p/ sempre e o Watchdog mata o system_server. Sensores reais:
+  # serviço HIDL próprio (precisa NDK + headers do AOSP).
   GFX_PROPS+='--prop waydroid.stub_sensors_hal=1 '
   # hwcomposer do Waydroid só desenha o que o host declara ativo ('waydroid show-full-ui' faz isso).
   # Interface Android inteira numa janela; depois: launcher do LangeOS controla (apps em janelas próprias).
