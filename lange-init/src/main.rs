@@ -9,7 +9,7 @@ mod ota;
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::process::Command;
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
@@ -127,6 +127,7 @@ const RB_AUTOBOOT: i32 = 0x01234567;
 
 /// Sinal de desligamento pendente (0 = nenhum). Convenção sysvinit/busybox:
 /// SIGTERM/SIGUSR1 = poweroff, SIGINT (Ctrl-Alt-Del) = reboot.
+static CRASHES: AtomicU32 = AtomicU32::new(0);
 static SHUTDOWN: AtomicI32 = AtomicI32::new(0);
 extern "C" fn on_signal(sig: i32) { SHUTDOWN.store(sig, Ordering::SeqCst); }
 
@@ -269,9 +270,14 @@ fn main() {
         if let Some(pid) = spawn(s, cgroups) { running.insert(pid, (i, Instant::now())); }
     }
 
-    // A/B: subiu e os serviços rodaram por um tempo = slot bom (senão o bootloader volta p/ o anterior)
-    // ponytail: saúde = 15 s de pé; checar serviços críticos (compositor) se precisar
-    if pid1 { thread::spawn(|| { thread::sleep(Duration::from_secs(15)); if let Some(s) = ota::mark_good() { log!("OTA: slot {s} confirmado"); } }); }
+    // A/B: 15 s de pé sem nenhum serviço `restart` morrer por sinal = slot bom. Caiu = não confirma; o bootloader
+    // gasta as tentativas e volta p/ o anterior.
+    if pid1 { thread::spawn(|| {
+        thread::sleep(Duration::from_secs(15));
+        let n = CRASHES.load(Ordering::SeqCst);
+        if n > 0 { log!("OTA: {n} serviço(s) caíram, slot não confirmado"); }
+        else if let Some(s) = ota::mark_good() { log!("OTA: slot {s} confirmado"); }
+    }); }
 
     loop {
         let sig = SHUTDOWN.load(Ordering::SeqCst);
@@ -287,6 +293,9 @@ fn main() {
         let s = &services[i];
         log!("{} saiu (status={status})", s.name);
         if !s.restart { continue; }
+        // morte por sinal (segfault, abort, OOM) = crash; sair com código é comportamento do serviço.
+        // ponytail: crash-loop que sai com código (ex.: exit(1) em loop) não derruba o slot; marcar serviços críticos se precisar
+        if status & 0x7f != 0 && status & 0x7f != 0x7f { CRASHES.fetch_add(1, Ordering::SeqCst); }
         // ponytail: backoff fixo 1s p/ crash-loop; exponencial se necessário
         if started.elapsed() < Duration::from_secs(1) { thread::sleep(Duration::from_secs(1)); }
         if let Some(p) = spawn(s, cgroups) { running.insert(p, (i, Instant::now())); }

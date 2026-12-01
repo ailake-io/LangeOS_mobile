@@ -118,17 +118,28 @@ if [ -n "${POWEROFF:-}" ]; then  # POWEROFF=N: desliga após N s (teste automati
 fi
 
 ln -s /sbin/init "$R/bin/lange-update"  # OTA A/B (lange-init/src/ota.rs)
+# chave de OTA: privada fica no PC (build/, fora do git), pública vai na imagem
+[ -f "$OUT/ota.key" ] || openssl genpkey -algorithm ed25519 -out "$OUT/ota.key" 2>/dev/null
+openssl pkey -in "$OUT/ota.key" -pubout -outform DER | tail -c 32 > "$R/etc/lange/ota.pub"
+# pacote = imagem com zeros até (múltiplo de 4096 - 64) + assinatura ed25519 do SHA-512 = tamanho de disco inteiro
+ota_sign() {
+  truncate -s $(( ($(stat -c %s "$1") / 4096 + 1) * 4096 - 64 )) "$1"
+  openssl dgst -sha512 -binary "$1" > "$1.d" && openssl pkeyutl -sign -rawin -inkey "$2" -in "$1.d" >> "$1" && rm "$1.d"
+}
 # OTA_TEST=1: atualiza p/ uma imagem boa (slot b), depois p/ uma quebrada (sem /sbin/init) que
-# o bootloader desiste após 3 boots e volta p/ a boa. Pacotes chegam como discos extras (vdh, vdi).
+# o bootloader desiste após 3 boots e volta p/ a boa. Pacotes chegam como discos extras (vde boa, vdf quebrada, vdg assinada com outra chave).
 if [ -n "${OTA_TEST:-}" ]; then
   cc poweroff
   [ -n "${ANDROID:-}" ] && { echo "OTA_TEST sem ANDROID (letras dos discos)" >&2; exit 1; }
-  printf 'b=/bin/busybox\nslot=$($b sed -n "s/.*lange.slot=\\([ab]\\).*/\\1/p" /proc/cmdline)\nv=$($b cat /etc/lange/version)\necho "[ota-test] slot=$slot versão=$v"\n$b sleep 20\nif [ "$v" = 1 ]; then exec /bin/lange-update apply /dev/vde; fi\nif [ ! -f /data/ota-quebrada ]; then $b touch /data/ota-quebrada; $b sync; exec /bin/lange-update apply /dev/vdf; fi\necho "[ota-test] voltou p/ versão 2 após imagem quebrada"; /bin/lange-update status\n$b rm /data/ota-quebrada; $b sync; exec /bin/poweroff 1\n' > "$R/etc/lange/ota-test.sh"
+  printf 'b=/bin/busybox\nslot=$($b sed -n "s/.*lange.slot=\\([ab]\\).*/\\1/p" /proc/cmdline)\nv=$($b cat /etc/lange/version)\necho "[ota-test] slot=$slot versão=$v"\n$b sleep 20\nif [ "$v" = 1 ]; then exec /bin/lange-update apply /dev/vde; fi\nif [ ! -f /data/ota-quebrada ]; then /bin/lange-update apply /dev/vdg || echo "[ota-test] pacote forjado recusado";  $b touch /data/ota-quebrada; $b sync; exec /bin/lange-update apply /dev/vdf; fi\necho "[ota-test] voltou p/ versão 2 após imagem quebrada"; /bin/lange-update status\n$b rm /data/ota-quebrada; $b sync; exec /bin/poweroff 1\n' > "$R/etc/lange/ota-test.sh"
   printf 'exec=/bin/busybox sh /etc/lange/ota-test.sh\nrestart=never\n' > "$S/40-ota-test.svc"
   echo 2 > "$R/etc/lange/version"
   mkfs.erofs --quiet -zlz4 --all-root "$OUT/ota-good.erofs" "$R" >/dev/null
+  cp "$OUT/ota-good.erofs" "$OUT/ota-forged.erofs"; openssl genpkey -algorithm ed25519 -out "$OUT/forged.key" 2>/dev/null
+  ota_sign "$OUT/ota-good.erofs" "$OUT/ota.key"; ota_sign "$OUT/ota-forged.erofs" "$OUT/forged.key"
   mv "$R/sbin/init" "$R/sbin/init.off"
   mkfs.erofs --quiet -zlz4 --all-root "$OUT/ota-bad.erofs" "$R" >/dev/null
+  ota_sign "$OUT/ota-bad.erofs" "$OUT/ota.key"
   mv "$R/sbin/init.off" "$R/sbin/init"
 fi
 echo 1 > "$R/etc/lange/version"
@@ -143,7 +154,7 @@ printf 'active=a\n' | dd of="$OUT/misc.img" bs=4096 count=1 conv=sync status=non
 
 # discos na ordem vda, vdb, ... PCI enumera na ordem da linha; virtio-mmio do virt ao contrário.
 BLK=("$OUT/system_a.img,id=sysa" "$OUT/system_b.img,id=sysb" "$OUT/misc.img,id=misc" "$OUT/data.img,id=data" "${DISKS[@]}")
-[ -n "${OTA_TEST:-}" ] && BLK+=("$OUT/ota-good.erofs,id=otagood,readonly=on" "$OUT/ota-bad.erofs,id=otabad,readonly=on")
+[ -n "${OTA_TEST:-}" ] && BLK+=("$OUT/ota-good.erofs,id=otagood,readonly=on" "$OUT/ota-bad.erofs,id=otabad,readonly=on" "$OUT/ota-forged.erofs,id=otaforged,readonly=on")
 [ -n "$X86" ] || for ((i = 0, j = ${#BLK[@]} - 1; i < j; i++, j--)); do t=${BLK[i]}; BLK[i]=${BLK[j]}; BLK[j]=$t; done
 BLKARGS=(); for b in "${BLK[@]}"; do BLKARGS+=(-drive "file=$b,format=raw,if=none" -device "virtio-blk-$DEV,drive=$(sed -E 's/.*id=([a-z]+).*/\1/' <<<"$b")"); done
 if [ -n "$X86" ]; then
