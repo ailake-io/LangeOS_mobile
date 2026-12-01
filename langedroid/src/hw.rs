@@ -62,13 +62,8 @@ pub fn spawn(pid: u32) {
     });
 }
 
-/// Sensores (7h): módulo legado android/sensors em /vendor/lib64/hw; valores em /dev/lange-sensors.
-pub const SENSORS_SO: &str = "/usr/lib/lange/sensors.so";
-const SENSORS_DIR: &str = "/run/langedroid/sensors";
-
-/// Arquivos nossos dentro do /vendor (somente leitura na imagem): overlay de telefonia e módulo de
-/// sensores. O zygote só aceita overlay nas pastas oficiais e a libhardware só procura módulo em
-/// lib64/hw: /vendor vira tmpfs que espelha o original (bind de cada item) e ganha pastas reais só no
+/// Arquivos nossos dentro do /vendor (somente leitura na imagem): overlay de telefonia. O zygote só
+/// aceita overlay nas pastas oficiais: /vendor vira tmpfs que espelha o original (bind de cada item) e ganha pastas reais só no
 /// caminho dos arquivos novos. Roda antes dos binds de arquivos (que caem em cima disto).
 /// ponytail: sem overlayfs no kernel; com CONFIG_OVERLAY_FS isto vira um mount só.
 pub fn vendor_overlay(root: &str, adds: &[(&str, &str)]) -> std::io::Result<()> {
@@ -111,25 +106,4 @@ fn mirror(lower: &std::path::Path, dst: &str, adds: &[(&str, &str)]) -> std::io:
         mirror(&lower.join(d), &to, &sub)?;
     }
     Ok(())
-}
-
-/// Pasta do host com os valores dos sensores em /dev/lange-sensors do container (antes do pivot_root).
-pub fn sensor_mounts(root: &str) -> std::io::Result<()> {
-    if fs::metadata(SENSORS_SO).is_err() { return Ok(()); }
-    fs::create_dir_all(SENSORS_DIR)?;
-    if fs::metadata(format!("{SENSORS_DIR}/accel")).is_err() { set_accel("0 9.81 0")?; }
-    let t = format!("{root}/dev/lange-sensors");
-    fs::create_dir(&t)?;
-    mnt(SENSORS_DIR, &t, "", super::MS_BIND, "")?;
-    // só leitura no container: app não finge ser o sensor
-    mnt("", &t, "", super::MS_BIND | super::MS_REMOUNT | super::MS_RDONLY, "")
-}
-
-/// "X Y Z" em m/s² (troca atômica: o HAL nunca lê pela metade). No aparelho: vem do IIO (étapa 8).
-pub fn set_accel(v: &str) -> std::io::Result<()> {
-    let n: Vec<f32> = v.split_whitespace().filter_map(|x| x.parse().ok()).filter(|x: &f32| x.is_finite() && x.abs() <= 39.2).collect();
-    if n.len() != 3 || v.split_whitespace().count() != 3 { return Err(std::io::Error::other("uso: X Y Z (m/s², |v| <= 39.2)")); }
-    let tmp = format!("{SENSORS_DIR}/.accel");
-    fs::write(&tmp, format!("{} {} {}\n", n[0], n[1], n[2]))?;
-    fs::rename(&tmp, format!("{SENSORS_DIR}/accel"))
 }

@@ -68,9 +68,10 @@ if [ -n "${ANDROID:-}" ]; then
   GFX_PROPS='--prop ro.hardware.egl=mesa --prop ro.hardware.gralloc=minigbm_gbm_mesa --prop gralloc.gbm.device=/dev/dri/renderD128 '
   # kernel mainline não tem ashmem (removido na 5.18): libcutils usa memfd (HWC/FMQ, zygote)
   GFX_PROPS+='--prop sys.use_memfd=true '
-  # sensores: o serviço do Waydroid carrega o nosso módulo legado (android/sensors) de
-  # /vendor/lib64/hw (langedroid põe lá). Sem módulo seria preciso waydroid.stub_sensors_hal=1
-  # (senão o SensorService espera p/ sempre e o Watchdog mata o system_server).
+  # sensores: o serviço do Waydroid é só stub (sem a prop ele sai na hora e o system_server espera
+  # p/ sempre). A imagem não traz o impl do AOSP (sensors@1.0-impl). Sensores reais: serviço
+  # HIDL/AIDL próprio (código gerado do AOSP, ou AIDL com libbinder_ndk + FMQ na mão).
+  GFX_PROPS+='--prop waydroid.stub_sensors_hal=1 '
   # hwcomposer do Waydroid só desenha o que o host declara ativo ('waydroid show-full-ui' faz isso).
   # Interface Android inteira numa janela; depois: launcher do LangeOS controla (apps em janelas próprias).
   GFX_PROPS+='--prop waydroid.active_apps=Waydroid '
@@ -87,10 +88,9 @@ if [ -n "${ANDROID:-}" ]; then
   # telefonia: rild nosso (a imagem não traz) + modem simulado no langedroid (android/rild)
   ../android/rild/build.sh && mkdir -p "$R/usr/lib/lange" && cp ../android/rild/build/rild-$(if [ -n "$X86" ]; then echo x86_64; else echo aarch64; fi) "$R/usr/lib/lange/rild"
   ../android/telephony-overlay/build.sh $A/system.img && cp ../android/telephony-overlay/build/LangeTelephony.apk "$R/usr/lib/lange/"
-  ../android/sensors/build.sh && cp ../android/sensors/build/sensors-$(if [ -n "$X86" ]; then echo x86_64; else echo aarch64; fi).so "$R/usr/lib/lange/sensors.so"
   # MODEM_TEST=1: SMS e chamada chegando no modem simulado (Android já de pé)
   if [ -n "${MODEM_TEST:-}" ]; then
-    printf 'PATH=/bin:$PATH; sleep() { /bin/busybox sleep "$@"; }\nc="/bin/langedroid ctl"\nuntil $c "modem-sms +5511999990000 Oi do LangeOS" >/dev/null 2>&1; do sleep 10; done\nsleep 120\n# Android lento (ARM emulado) pode perder o SMS: reenvia até confirmar (AT+CNMA)\nfor i in 1 2 3 4 5 6 7 8; do $c "modem-sms +5511999990000 Oi do LangeOS"; sleep 45; $c modem-sms-ok >/dev/null 2>&1 && break; done\n$c "modem-call +5511999990000"\n$c "sensor-accel 1.5 9.6 0.3"\nfor i in 1 2 3 4 5 6; do $c sensor-check && break; sleep 20; done\n' > "$R/etc/lange/modem-test.sh"
+    printf 'PATH=/bin:$PATH; sleep() { /bin/busybox sleep "$@"; }\nc="/bin/langedroid ctl"\nuntil $c "modem-sms +5511999990000 Oi do LangeOS" >/dev/null 2>&1; do sleep 10; done\n# testes de interface rodam antes (chamada por cima atrapalharia os toques)\nsleep 420\n# Android lento (ARM emulado) pode perder o SMS: reenvia até confirmar (AT+CNMA)\nfor i in 1 2 3 4 5 6 7 8; do $c "modem-sms +5511999990000 Oi do LangeOS"; sleep 45; $c modem-sms-ok >/dev/null 2>&1 && break; done\n$c "modem-call +5511999990000"\n' > "$R/etc/lange/modem-test.sh"
     printf 'exec=/bin/busybox sh /etc/lange/modem-test.sh\nrestart=never\n' > "$S/40-modem-test.svc"
   fi
   MEM=${MEM:-3072}

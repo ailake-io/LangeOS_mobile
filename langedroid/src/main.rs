@@ -204,7 +204,7 @@ fn prop_overrides(root: &str, abi64: bool, debug_logcat: bool, props: &[(String,
 /// Dentro do mount ns do container: monta /dev, /proc, /sys sob `root` e faz pivot_root.
 fn enter_rootfs(root: &str, binds: &[(String, String)], wayland_dir: Option<&str>) -> std::io::Result<()> {
     let overlay = if radio::enabled() { radio::OVERLAY } else { "" };
-    hw::vendor_overlay(root, &[("overlay/LangeTelephony.apk", overlay), ("lib64/hw/sensors.default.so", hw::SENSORS_SO)])?;
+    hw::vendor_overlay(root, &[("overlay/LangeTelephony.apk", overlay)])?;
     for (src, dst) in binds { mnt(src, dst, "", MS_BIND, "")?; }
     use std::os::unix::fs::symlink;
     let dev = format!("{root}/dev");
@@ -269,7 +269,6 @@ fn enter_rootfs(root: &str, binds: &[(String, String)], wayland_dir: Option<&str
     // O que o 1º estágio do init Android faria (pulamos: é trabalho do host)
     fs::create_dir(format!("{dev}/socket"))?;
     if radio::enabled() { radio::container_mounts(root)?; }
-    hw::sensor_mounts(root)?;
     mnt("tmpfs", &format!("{root}/mnt"), "tmpfs", MS_NOSUID, "mode=0755")?;
     for d in ["vendor", "product"] { fs::create_dir(format!("{root}/mnt/{d}"))?; }
     // Compositor do host: hwcomposer do Waydroid procura $XDG_RUNTIME_DIR/wayland-0 = /run/user/1000
@@ -536,18 +535,6 @@ impl Container {
             o if o.starts_with("modem-call ") => radio::call(&o[11..]),
             o if o.starts_with("modem-sms ") => radio::sms(&o[10..]),
             "modem-sms-ok" => radio::sms_delivered(),
-            // acelerômetro (teste no PC; no aparelho vem do IIO)
-            o if o.starts_with("sensor-accel ") => hw::set_accel(&o[13..]).map_err(|e| e.to_string()),
-            // Android vê o sensor e recebe eventos? (rotação automática liga o acelerômetro)
-            "sensor-check" => self.android_run("/system/bin/settings", &["put", "system", "accelerometer_rotation", "1"]).and_then(|_| {
-                thread::sleep(Duration::from_secs(3));
-                let d = self.android_run("/system/bin/dumpsys", &["sensorservice"])?;
-                if !d.contains("LangeOS Acelerômetro") { return Err("sensor ausente no Android".into()); }
-                // último evento do acelerômetro (ex.: "... 0.00, 9.81, 0.00,")
-                let ev = d.lines().filter(|l| l.contains("wall=")).last().map(str::trim).unwrap_or("");
-                eprintln!("[langedroid] sensores: Android vê o acelerômetro; último evento: {ev}");
-                if ev.is_empty() { Err("sem eventos".into()) } else { Ok(()) }
-            }),
             o => Err(format!("comando desconhecido: {o}")),
         };
         match r { Ok(()) => format!("ok {}", self.status()), Err(e) => format!("erro {e}") }
