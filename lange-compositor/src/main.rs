@@ -648,6 +648,7 @@ impl App {
                 }
                 Action::Volume(v) => { self.requests.push(format!("volume {v}")); self.dirty = true; }
                 Action::Close(c) => { self.requests.push(format!("stop {c}")); self.dirty = true; }
+                Action::Phone(v) => { self.requests.push(v.into()); self.dirty = true; }
             Action::WifiConnect(ssid, psk) => {
                 let hex: String = ssid.bytes().map(|b| format!("{b:02x}")).collect();
                 eprintln!("[compositor] wifi: conectando em {ssid}");
@@ -859,6 +860,7 @@ fn main() {
     let mut last_shot = Instant::now() - Duration::from_secs(10);
     let mut last_frame = Instant::now() - FRAME;
     let (mut last_input, mut screen_off, mut waking) = (Instant::now(), false, false);
+    let (mut phone_asked, mut phone_pending, mut phone_first_done) = (Instant::now(), false, false);
     eprintln!("[compositor] bateria {}", shell::battery().map_or("ausente".into(), |b| format!("{b}%")));
     let mut best_lit = 0usize; // quadro mais "aceso" já visto -> <screenshot>-max.ppm (diagnóstico)
     let mut clients = Vec::new();
@@ -921,6 +923,11 @@ fn main() {
             wifi_asked = Instant::now();
             wifi_pending = req_tx.send("wifi".into()).is_ok();
         }
+        // telefone (chamada/SMS do modem): a cada 2 s
+        if !phone_pending && phone_asked.elapsed() >= Duration::from_secs(2) {
+            phone_asked = Instant::now();
+            phone_pending = req_tx.send("phone".into()).is_ok();
+        }
         for r in app.requests.drain(..) { let _ = req_tx.send(r); }
         // teclado de senha abriu: posição das teclas (testes automáticos tocam por aqui)
         if kbd_logged != app.shell.kbd.is_some() && { kbd_logged = !kbd_logged; kbd_logged } {
@@ -950,6 +957,39 @@ fn main() {
                 if reply.starts_with("ok") { for c in req.split(' ').skip(2) { app.shell.icons.entry(c.to_string()).or_default(); } }
                 for (c, px) in got { app.shell.icons.insert(c, px); }
                 app.dirty = true;
+            } else if req == "phone" {
+                phone_pending = false;
+                if let Some((call, (id, from, text))) = shell::parse_phone(&reply) {
+                    if call != app.shell.call {
+                        // número fora do log
+                        match &call {
+                            Some((true, _)) => {
+                                eprintln!("[compositor] chamada tocando");
+                                for (n, (x, y)) in ["atender", "recusar"].iter().zip(shell::Shell::call_buttons(true, screen.w, screen.h)) { eprintln!("[compositor] botao {n} {x} {y}"); }
+                                if screen_off { screen_off = false; backlight(true); last_input = Instant::now(); }
+                            }
+                            Some((false, _)) => {
+                                eprintln!("[compositor] chamada em curso");
+                                let (x, y) = shell::Shell::call_buttons(false, screen.w, screen.h)[1];
+                                eprintln!("[compositor] botao encerrar {x} {y}");
+                            }
+                            None => eprintln!("[compositor] chamada encerrada"),
+                        }
+                        app.shell.call = call;
+                        app.dirty = true;
+                    }
+                    if id > app.shell.sms_seen {
+                        // 1º pedido só marca o que já existia (sem aviso velho)
+                        if app.shell.sms_seen > 0 || phone_first_done {
+                            eprintln!("[compositor] SMS recebido");
+                            app.shell.sms = Some((from, text, Instant::now() + Duration::from_secs(8)));
+                            if screen_off { screen_off = false; backlight(true); last_input = Instant::now(); }
+                        }
+                        app.shell.sms_seen = id;
+                    }
+                    phone_first_done = true;
+                    if app.shell.sms.is_some() { app.dirty = true; } // some depois de 8 s
+                }
             } else if req == "net" {
                 let net = reply.strip_prefix("ok").map(|i| i.trim().to_string());
                 if net.is_some() && net != app.shell.net { app.shell.net = net; app.dirty = true; }
@@ -979,7 +1019,7 @@ fn main() {
             }
         }
         // ponytail: sem vblank; quadro no máximo a cada FRAME (limita o custo do readback no QEMU)
-        if !screen_off && !off_after.is_zero() && last_input.elapsed() >= off_after && app.shell.pin_step.is_none() {
+        if !screen_off && !off_after.is_zero() && last_input.elapsed() >= off_after && app.shell.pin_step.is_none() && app.shell.call.is_none() {
             // ponytail: só apaga e bloqueia; suspender (/sys/power/state) precisa de fonte de despertar do aparelho real
             screen_off = true;
             app.shell.mode = Mode::Locked;

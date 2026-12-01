@@ -68,10 +68,9 @@ if [ -n "${ANDROID:-}" ]; then
   GFX_PROPS='--prop ro.hardware.egl=mesa --prop ro.hardware.gralloc=minigbm_gbm_mesa --prop gralloc.gbm.device=/dev/dri/renderD128 '
   # kernel mainline não tem ashmem (removido na 5.18): libcutils usa memfd (HWC/FMQ, zygote)
   GFX_PROPS+='--prop sys.use_memfd=true '
-  # sem ponte de sensores ainda: o serviço de sensores do Waydroid é só stub (não carrega módulo).
-  # Sem stub o SensorService espera p/ sempre e o Watchdog mata o system_server. Sensores reais:
-  # serviço HIDL próprio (precisa NDK + headers do AOSP).
-  GFX_PROPS+='--prop waydroid.stub_sensors_hal=1 '
+  # sensores: o serviço do Waydroid carrega o nosso módulo legado (android/sensors) de
+  # /vendor/lib64/hw (langedroid põe lá). Sem módulo seria preciso waydroid.stub_sensors_hal=1
+  # (senão o SensorService espera p/ sempre e o Watchdog mata o system_server).
   # hwcomposer do Waydroid só desenha o que o host declara ativo ('waydroid show-full-ui' faz isso).
   # Interface Android inteira numa janela; depois: launcher do LangeOS controla (apps em janelas próprias).
   GFX_PROPS+='--prop waydroid.active_apps=Waydroid '
@@ -88,9 +87,10 @@ if [ -n "${ANDROID:-}" ]; then
   # telefonia: rild nosso (a imagem não traz) + modem simulado no langedroid (android/rild)
   ../android/rild/build.sh && mkdir -p "$R/usr/lib/lange" && cp ../android/rild/build/rild-$(if [ -n "$X86" ]; then echo x86_64; else echo aarch64; fi) "$R/usr/lib/lange/rild"
   ../android/telephony-overlay/build.sh $A/system.img && cp ../android/telephony-overlay/build/LangeTelephony.apk "$R/usr/lib/lange/"
+  ../android/sensors/build.sh && cp ../android/sensors/build/sensors-$(if [ -n "$X86" ]; then echo x86_64; else echo aarch64; fi).so "$R/usr/lib/lange/sensors.so"
   # MODEM_TEST=1: SMS e chamada chegando no modem simulado (Android já de pé)
   if [ -n "${MODEM_TEST:-}" ]; then
-    printf 'PATH=/bin:$PATH; sleep() { /bin/busybox sleep "$@"; }\nc="/bin/langedroid ctl"\nuntil $c "modem-sms +5511999990000 Oi do LangeOS" >/dev/null 2>&1; do sleep 10; done\nsleep 120\n$c "modem-sms +5511999990000 Oi do LangeOS"\nsleep 20\n$c "modem-call +5511999990000"\n' > "$R/etc/lange/modem-test.sh"
+    printf 'PATH=/bin:$PATH; sleep() { /bin/busybox sleep "$@"; }\nc="/bin/langedroid ctl"\nuntil $c "modem-sms +5511999990000 Oi do LangeOS" >/dev/null 2>&1; do sleep 10; done\nsleep 120\n# Android lento (ARM emulado) pode perder o SMS: reenvia até confirmar (AT+CNMA)\nfor i in 1 2 3 4 5 6 7 8; do $c "modem-sms +5511999990000 Oi do LangeOS"; sleep 45; $c modem-sms-ok >/dev/null 2>&1 && break; done\n$c "modem-call +5511999990000"\n$c "sensor-accel 1.5 9.6 0.3"\nfor i in 1 2 3 4 5 6; do $c sensor-check && break; sleep 20; done\n' > "$R/etc/lange/modem-test.sh"
     printf 'exec=/bin/busybox sh /etc/lange/modem-test.sh\nrestart=never\n' > "$S/40-modem-test.svc"
   fi
   MEM=${MEM:-3072}
@@ -152,6 +152,8 @@ truncate -s 0 "$OUT/system_a.img" && truncate -s ${SLOT_MB}M "$OUT/system_a.img"
 [ -f "$OUT/system_b.img" ] || truncate -s ${SLOT_MB}M "$OUT/system_b.img"
 printf 'active=a\n' | dd of="$OUT/misc.img" bs=4096 count=1 conv=sync status=none
 
+# audit=0: as milhares de negações do SELinux (Android permissivo) cortavam no meio as linhas dos
+# serviços no console serial (FALTA falso nos testes). AUDIT=1 liga de novo p/ depurar o SELinux.
 # discos na ordem vda, vdb, ... PCI enumera na ordem da linha; virtio-mmio do virt ao contrário.
 BLK=("$OUT/system_a.img,id=sysa" "$OUT/system_b.img,id=sysb" "$OUT/misc.img,id=misc" "$OUT/data.img,id=data" "${DISKS[@]}")
 [ -n "${OTA_TEST:-}" ] && BLK+=("$OUT/ota-good.erofs,id=otagood,readonly=on" "$OUT/ota-bad.erofs,id=otabad,readonly=on" "$OUT/ota-forged.erofs,id=otaforged,readonly=on")
@@ -180,7 +182,7 @@ while :; do
   set +e
   ${1:+timeout $1} "${MACHINE[@]}" -smp "${SMP:-4}" -m "${MEM:-1024}" -nographic ${VNC:+-vnc :$VNC} -no-reboot \
   -kernel "$KERNEL" "${BLKARGS[@]}" "${EXTRA_DEV[@]}" ${QMP:+-qmp unix:$QMP,server=on,wait=off} \
-  -append "console=$CON root=${SYSDEV[$slot]} lange.slot=$slot lange.misc=/dev/vdc lange.sys_a=/dev/vda lange.sys_b=/dev/vdb rootfstype=erofs ro init=/sbin/init ${QUIET-quiet} panic=-1 $CMDLINE_EXTRA"
+  -append "console=$CON root=${SYSDEV[$slot]} lange.slot=$slot lange.misc=/dev/vdc lange.sys_a=/dev/vda lange.sys_b=/dev/vdb rootfstype=erofs ro init=/sbin/init ${QUIET-quiet} panic=-1 $([ -n "${AUDIT:-}" ] || echo audit=0) $CMDLINE_EXTRA"
   rc=$?; set -e
   [ "$(misc reboot)" = 1 ] || [ -n "$(misc next)" ] || exit $rc
 done

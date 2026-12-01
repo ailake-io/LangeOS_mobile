@@ -26,7 +26,7 @@ impl AppEntry {
 
 /// O que o compositor deve fazer depois de um toque no shell.
 #[derive(Debug, PartialEq)]
-pub enum Action { None, Redraw, Launch(String), Key(&'static str), Notifs, Volume(u8), SavePin, Close(String), WifiConnect(String, String) }
+pub enum Action { None, Redraw, Launch(String), Key(&'static str), Notifs, Volume(u8), SavePin, Close(String), WifiConnect(String, String), Phone(&'static str) }
 
 /// Nome curto a partir do pacote: com.android.gallery3d -> "Gallery". ponytail: sem o rótulo real do
 /// APK (precisaria ler resources.arsc); trocar quando o langedroid devolver o label.
@@ -185,6 +185,21 @@ pub struct Shell {
     pub wifi: Option<Wifi>,
     /// teclado de senha do Wi-Fi aberto: (rede, digitado, maiúsculas)
     pub kbd: Option<(String, String, bool)>,
+    /// teclado mostra símbolos (?123) em vez de letras
+    kbd_sym: bool,
+    /// chamada (modem via langedroid "phone"): (tocando?, número); tela de chamada por cima de tudo
+    pub call: Option<(bool, String)>,
+    /// último SMS mostrado (nº de ordem do modem) e aviso na tela: (remetente, texto, até quando)
+    pub sms_seen: u32,
+    pub sms: Option<(String, String, std::time::Instant)>,
+}
+
+/// "ok CHAMADA NUM SMS_ID SMS_NUM TEXTO" -> (chamada, (id, remetente, texto)).
+pub fn parse_phone(reply: &str) -> Option<(Option<(bool, String)>, (u32, String, String))> {
+    let mut p = reply.strip_prefix("ok ")?.splitn(5, ' ');
+    let (st, num, id, sn, text) = (p.next()?, p.next()?, p.next()?.parse().ok()?, p.next()?, p.next().unwrap_or(""));
+    let call = match st { "ring" => Some((true, num.into())), "active" => Some((false, num.into())), _ => None };
+    Some((call, (id, sn.into(), text.into())))
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -203,6 +218,8 @@ pub fn parse_wifi(reply: &str) -> Option<Wifi> {
 /// Redes listadas nas Configurações (no máximo).
 const WIFI_ROWS: usize = 5;
 const KBD_ROWS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"];
+/// tecla ?123: os 32 símbolos ASCII (senhas WPA usam qualquer um)
+const KBD_SYM: [&str; 4] = ["!@#$%^&*()", "-_=+[]{}\\|", ";:'\",.<>/?", "`~"];
 
 /// Passos do teclado do PIN: desbloquear, ou trocar (atual -> novo -> confirmar).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -221,11 +238,11 @@ pub const VOL_MAX: u8 = 15;
 
 impl Shell {
     pub fn new() -> Shell {
-        Shell { mode: Mode::Locked, apps: vec![], recents: vec![], font: Font::new(), down: None, page: 0, panel: false, notifs: vec![], brightness: 100, volume: 8, net: None, icons: Default::default(), pin: None, pin_step: None, pin_input: String::new(), pin_new: String::new(), pin_msg: "", pin_fails: 0, pin_wait_until: None, wifi: None, kbd: None }
+        Shell { mode: Mode::Locked, apps: vec![], recents: vec![], font: Font::new(), down: None, page: 0, panel: false, notifs: vec![], brightness: 100, volume: 8, net: None, icons: Default::default(), pin: None, pin_step: None, pin_input: String::new(), pin_new: String::new(), pin_msg: "", pin_fails: 0, pin_wait_until: None, wifi: None, kbd: None, kbd_sym: false, call: None, sms_seen: 0, sms: None }
     }
 
     /// Shell recebe o toque (e não a janela Android)?
-    pub fn wants_touch(&self) -> bool { self.mode != Mode::App || self.panel || self.pin_step.is_some() }
+    pub fn wants_touch(&self) -> bool { self.mode != Mode::App || self.panel || self.pin_step.is_some() || self.call.is_some() }
 
     /// Células por página e nº de páginas da grade.
     fn per_page(w: usize, h: usize) -> (i32, i32) {
@@ -275,6 +292,15 @@ impl Shell {
         let Some((sx, sy)) = self.down.take() else { return Action::None };
         let (dx, dy) = (x - sx, y - sy);
         let swipe = dx.abs() > 60.0 || dy.abs() > 60.0;
+        if let Some((ring, _)) = &self.call {
+            // tela de chamada: só os botões
+            if swipe { return Action::None; }
+            let near = |(bx, by): (i32, i32)| (x as i32 - bx).abs() < 50 && (y as i32 - by).abs() < 50;
+            let [a, e] = Self::call_buttons(*ring, w, h);
+            if *ring && near(a) { return Action::Phone("phone-answer"); }
+            if near(e) { return Action::Phone("phone-end"); }
+            return Action::None;
+        }
         if self.pin_step.is_some() {
             if swipe { return Action::None; }
             return self.pin_tap(x as i32, y as i32, w, h);
@@ -425,6 +451,30 @@ impl Shell {
         }
     }
 
+    /// Centros dos botões da tela de chamada: [atender, encerrar] (sem atender quando já em chamada).
+    pub fn call_buttons(ring: bool, w: usize, h: usize) -> [(i32, i32); 2] {
+        let (c, y) = (w as i32 / 2, h as i32 - NAV as i32 - 110);
+        if ring { [(c - 120, y), (c + 120, y)] } else { [(-1000, y), (c, y)] }
+    }
+
+    fn draw_call(&mut self, c: &mut Canvas, ring: bool, num: &str) {
+        let (w, h) = (c.w, c.h);
+        let (top, bottom) = Self::content(h);
+        c.gradient(top as usize, bottom as usize, 0xff0b_2e1a, 0xff1d_4f3b);
+        let title = if ring { "Chamada recebida" } else { "Em chamada" };
+        let tw = self.font.width(title, 22);
+        self.font.draw(c, (w as i32 - tw) / 2, top + 120, 22, FG_DIM, title);
+        let nw = self.font.width(num, 44);
+        self.font.draw(c, (w as i32 - nw) / 2, top + 190, 44, FG, num);
+        let [a, e] = Self::call_buttons(ring, w, h);
+        for ((x, y), color, label) in [(a, 0xff2e_a043, "Atender"), (e, 0xffd0_3a3a, if ring { "Recusar" } else { "Encerrar" })] {
+            if x < 0 { continue; }
+            c.rounded(x - 40, y - 40, 80, 80, 40, color);
+            let lw = self.font.width(label, 16);
+            self.font.draw(c, x - lw / 2, y + 66, 16, FG, label);
+        }
+    }
+
     fn panel_bottom(h: usize) -> i32 { (h as i32 * 3 / 5).max(BAR as i32 + 300) }
 
     /// Linhas dos controles no painel: 0 = brilho, 1 = volume (y do centro).
@@ -565,6 +615,17 @@ impl Shell {
         }
         if self.panel { self.draw_panel(c, clock, battery); }
         if self.pin_step.is_some() { self.draw_pin(c); }
+        if let Some((ring, num)) = self.call.clone() { self.draw_call(c, ring, &num); }
+        // aviso de SMS por alguns segundos, logo abaixo da barra de status
+        if let Some((from, text, until)) = self.sms.clone() {
+            if std::time::Instant::now() < until {
+                c.rounded(16, BAR as i32 + 8, w as i32 - 32, 64, 12, 0xff2a_3340);
+                let t = self.font.fit(&format!("SMS de {from}"), 16, w as i32 - 64);
+                self.font.draw(c, 32, BAR as i32 + 32, 16, FG, &t);
+                let t = self.font.fit(&text, 15, w as i32 - 64);
+                self.font.draw(c, 32, BAR as i32 + 58, 15, FG_DIM, &t);
+            } else { self.sms = None; }
+        }
         // barra de status: nome à esquerda, bateria + relógio à direita
         c.rect(0, 0, w as i32, BAR as i32, BG_BAR);
         self.font.draw(c, 12, 22, 15, FG_DIM, "LangeOS");
@@ -690,7 +751,7 @@ impl Shell {
         let kh = 48;
         let y0 = h as i32 - NAV as i32 - 5 * (kh + 6) - 8;
         let mut keys = vec![];
-        for (r, row) in KBD_ROWS.iter().enumerate() {
+        for (r, row) in (if self.kbd_sym { KBD_SYM } else { KBD_ROWS }).iter().enumerate() {
             let n = row.chars().count() as i32;
             let mut x = 6 + (10 - n) * kw / 2;
             let y = y0 + r as i32 * (kh + 6);
@@ -703,10 +764,11 @@ impl Shell {
             if r == 3 { keys.push(("⌫".into(), (x + 4, y, w as i32 - 6 - x - 4, kh))); }
         }
         let y = y0 + 4 * (kh + 6);
-        let k5 = (w as i32 - 12) / 4;
+        let k5 = (w as i32 - 12) / 5;
         keys.push(("Cancelar".into(), (6, y, k5 - 4, kh)));
-        keys.push(("espaço".into(), (6 + k5, y, 2 * k5 - 4, kh)));
-        keys.push(("OK".into(), (6 + 3 * k5, y, k5 - 4, kh)));
+        keys.push((if self.kbd_sym { "abc" } else { "?123" }.into(), (6 + k5, y, k5 - 4, kh)));
+        keys.push(("espaço".into(), (6 + 2 * k5, y, 2 * k5 - 4, kh)));
+        keys.push(("OK".into(), (6 + 4 * k5, y, k5 - 4, kh)));
         keys
     }
 
@@ -715,6 +777,7 @@ impl Shell {
         let Some((ssid, input, shift)) = self.kbd.as_mut() else { return Action::None };
         match label.as_str() {
             "⇧" => *shift = !*shift,
+            "?123" | "abc" => self.kbd_sym = !self.kbd_sym,
             "⌫" => { input.pop(); }
             "Cancelar" => self.kbd = None,
             "espaço" => if input.len() < 63 { input.push(' ') },
@@ -956,6 +1019,34 @@ mod tests {
         assert!(left(&r) > std::time::Duration::from_secs(55));
     }
 
+    #[test]
+    fn phone() {
+        assert_eq!(parse_phone("ok ring +5511 2 +5522 Oi tudo bem"), Some((Some((true, "+5511".into())), (2, "+5522".into(), "Oi tudo bem".into()))));
+        assert_eq!(parse_phone("ok idle - 0 - "), Some((None, (0, "-".into(), String::new()))));
+        assert_eq!(parse_phone("erro x"), None);
+        let mut s = Shell::new();
+        s.call = Some((true, "1".into()));
+        let [(ax, ay), (ex, ey)] = Shell::call_buttons(true, 1280, 800);
+        s.touch_down(ax as f64, ay as f64);
+        assert_eq!(s.touch_up(ax as f64, ay as f64, 1280, 800), Action::Phone("phone-answer"));
+        s.touch_down(ex as f64, ey as f64);
+        assert_eq!(s.touch_up(ex as f64, ey as f64, 1280, 800), Action::Phone("phone-end"));
+    }
+    #[test]
+    fn kbd_symbols() {
+        let mut s = Shell::new();
+        s.kbd = Some(("rede".into(), String::new(), false));
+        let mut tap = |s: &mut Shell, l: &str| {
+            let (_, (x, y, w, h)) = s.kbd_keys(1280, 800).into_iter().find(|k| k.0 == l).unwrap();
+            s.kbd_tap(x + w / 2, y + h / 2, 1280, 800)
+        };
+        tap(&mut s, "a");
+        tap(&mut s, "?123");
+        assert_eq!(s.kbd_keys(1280, 800).iter().filter(|k| k.0.chars().count() == 1 && k.0.chars().all(|c| c.is_ascii_punctuation())).count(), 32);
+        tap(&mut s, "\"");
+        tap(&mut s, "abc");
+        assert_eq!(tap(&mut s, "OK"), Action::WifiConnect("rede".into(), "a\"".into()));
+    }
     #[test]
     fn dates_and_notifs() {
         assert_eq!(format_date(0), "qui, 1 jan 1970");

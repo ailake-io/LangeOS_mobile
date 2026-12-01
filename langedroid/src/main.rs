@@ -203,7 +203,8 @@ fn prop_overrides(root: &str, abi64: bool, debug_logcat: bool, props: &[(String,
 
 /// Dentro do mount ns do container: monta /dev, /proc, /sys sob `root` e faz pivot_root.
 fn enter_rootfs(root: &str, binds: &[(String, String)], wayland_dir: Option<&str>) -> std::io::Result<()> {
-    if radio::enabled() { radio::vendor_overlay(root)?; }
+    let overlay = if radio::enabled() { radio::OVERLAY } else { "" };
+    hw::vendor_overlay(root, &[("overlay/LangeTelephony.apk", overlay), ("lib64/hw/sensors.default.so", hw::SENSORS_SO)])?;
     for (src, dst) in binds { mnt(src, dst, "", MS_BIND, "")?; }
     use std::os::unix::fs::symlink;
     let dev = format!("{root}/dev");
@@ -268,6 +269,7 @@ fn enter_rootfs(root: &str, binds: &[(String, String)], wayland_dir: Option<&str
     // O que o 1º estágio do init Android faria (pulamos: é trabalho do host)
     fs::create_dir(format!("{dev}/socket"))?;
     if radio::enabled() { radio::container_mounts(root)?; }
+    hw::sensor_mounts(root)?;
     mnt("tmpfs", &format!("{root}/mnt"), "tmpfs", MS_NOSUID, "mode=0755")?;
     for d in ["vendor", "product"] { fs::create_dir(format!("{root}/mnt/{d}"))?; }
     // Compositor do host: hwcomposer do Waydroid procura $XDG_RUNTIME_DIR/wayland-0 = /run/user/1000
@@ -301,6 +303,7 @@ fn enter_rootfs(root: &str, binds: &[(String, String)], wayland_dir: Option<&str
 }
 
 const KEY_BACK: u16 = 158;
+const KEY_PHONE: u16 = 169;
 const KEY_HOMEPAGE: u16 = 172;
 
 /// struct input_event (64-bit: timeval 16 bytes + type, code, value) como o FIFO do Waydroid espera.
@@ -532,6 +535,19 @@ impl Container {
             // modem simulado (teste): chamada / SMS chegando
             o if o.starts_with("modem-call ") => radio::call(&o[11..]),
             o if o.starts_with("modem-sms ") => radio::sms(&o[10..]),
+            "modem-sms-ok" => radio::sms_delivered(),
+            // acelerômetro (teste no PC; no aparelho vem do IIO)
+            o if o.starts_with("sensor-accel ") => hw::set_accel(&o[13..]).map_err(|e| e.to_string()),
+            // Android vê o sensor e recebe eventos? (rotação automática liga o acelerômetro)
+            "sensor-check" => self.android_run("/system/bin/settings", &["put", "system", "accelerometer_rotation", "1"]).and_then(|_| {
+                thread::sleep(Duration::from_secs(3));
+                let d = self.android_run("/system/bin/dumpsys", &["sensorservice"])?;
+                if !d.contains("LangeOS Acelerômetro") { return Err("sensor ausente no Android".into()); }
+                // último evento do acelerômetro (ex.: "... 0.00, 9.81, 0.00,")
+                let ev = d.lines().filter(|l| l.contains("wall=")).last().map(str::trim).unwrap_or("");
+                eprintln!("[langedroid] sensores: Android vê o acelerômetro; último evento: {ev}");
+                if ev.is_empty() { Err("sem eventos".into()) } else { Ok(()) }
+            }),
             o => Err(format!("comando desconhecido: {o}")),
         };
         match r { Ok(()) => format!("ok {}", self.status()), Err(e) => format!("erro {e}") }
@@ -679,6 +695,10 @@ impl Container {
                 .and_then(|p| fs::read_to_string(format!("/proc/{p}/net/fib_trie")).map_err(|e| e.to_string()))
                 .map(|t| if has_ipv4(&t) { "on".into() } else { String::new() }),
             "wifi" => wifi::status(),
+            "phone" => Ok(radio::state()),
+            // atender pelo Android (tecla CALL do Generic.kl = KEY_PHONE): telefonia e áudio do Android seguem
+            "phone-answer" => self.press_key(KEY_PHONE).map(|_| String::new()),
+            "phone-end" => radio::hangup().map(|_| String::new()),
             "wifi-connect" => wifi::connect(arg).map(|_| String::new()),
             "volume" if arg.parse::<u8>().is_ok_and(|v| v <= 15) =>
                 self.android_cmd(&["media_session", "volume", "--stream", "3", "--set", arg]).map(|_| {
@@ -857,8 +877,8 @@ fn serve_one(l: &UnixListener, allowed: u32, f: &mut dyn FnMut(&str) -> String) 
         let shown = if (verb == "notifs" || verb == "icons") && reply.starts_with("ok") {
             format!("ok ({})", reply.split('\x1e').filter(|e| !e.trim_start_matches("ok").trim().is_empty()).count())
         } else { reply.chars().take(200).collect() };
-        // pedido de ícones lista todos os apps: no log só o verbo
-        eprintln!("[langedroid] {} -> {shown}", if matches!(verb, "icons" | "wifi-connect") { verb } else { line.trim() });
+        // pedido de ícones lista todos os apps: no log só o verbo. phone: a cada 2 s, com número e SMS -> fora do log
+        if verb != "phone" || !reply.starts_with("ok") { eprintln!("[langedroid] {} -> {shown}", if matches!(verb, "icons" | "wifi-connect") { verb } else { line.trim() }); }
         let _ = writeln!(&s, "{reply}");
     }
     true
@@ -973,7 +993,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("daemon") => daemon(&args[1..]),
         Some("ctl") if args.len() == 2 => match ctl(&args[1]) {
-            Ok(r) => println!("{r}"),
+            Ok(r) => { println!("{r}"); if r.starts_with("erro") { std::process::exit(1) } }
             Err(e) => { eprintln!("langedroid: {SOCK}: {e}"); std::process::exit(1) }
         },
         Some("selftest") => std::process::exit(if selftest() { 0 } else { 1 }),

@@ -10,12 +10,13 @@ use std::{fs, thread};
 const HOST_DIR: &str = "/run/langedroid/radio";
 const RILD: &str = "/usr/lib/lange/rild";
 const AID_RADIO: u32 = 1001;
-const OVERLAY: &str = "/usr/lib/lange/LangeTelephony.apk";
+pub const OVERLAY: &str = "/usr/lib/lange/LangeTelephony.apk";
 const LIB: &str = "/vendor/lib64/libreference-ril.so";
 
 /// Conexão do RIL + chamada em curso (número, estado +CLCC: 0 ativa, 4 tocando).
-struct Modem { conn: Option<UnixStream>, call: Option<(String, u8)>, ring_seen: bool, sms_pending: bool }
-static MODEM: Mutex<Modem> = Mutex::new(Modem { conn: None, call: None, ring_seen: false, sms_pending: false });
+// sms: último recebido (nº de ordem, remetente, texto) p/ o shell mostrar
+struct Modem { conn: Option<UnixStream>, call: Option<(String, u8)>, ring_seen: bool, sms_pending: bool, sms: (u32, String, String) }
+static MODEM: Mutex<Modem> = Mutex::new(Modem { conn: None, call: None, ring_seen: false, sms_pending: false, sms: (0, String::new(), String::new()) });
 
 pub fn enabled() -> bool { fs::metadata(RILD).is_ok() }
 
@@ -31,31 +32,6 @@ pub fn features(p: &str) -> String {
     let f: String = ["", ".gsm", ".radio.access", ".data", ".calling", ".messaging", ".subscription"].iter()
         .map(|s| format!("    <feature name=\"android.hardware.telephony{s}\" />\n")).collect();
     p.replacen("</permissions>", &(f + "</permissions>"), 1)
-}
-
-/// framework-res do Waydroid desliga voz/SMS/dados (tablet) e o RIL nem procura o rádio: overlay
-/// estático (android/telephony-overlay) em /vendor/overlay, vale desde o boot. A imagem não tem essa
-/// pasta e o zygote só aceita overlay nas pastas oficiais: /vendor vira tmpfs com bind de cada item
-/// original + overlay/. Roda antes dos binds de arquivos (que caem em cima disto).
-/// ponytail: sem overlayfs no kernel; com CONFIG_OVERLAY_FS isto vira um mount só.
-pub fn vendor_overlay(root: &str) -> std::io::Result<()> {
-    use std::os::unix::fs::symlink;
-    let vendor = format!("{root}/vendor");
-    if fs::metadata(OVERLAY).is_err() || fs::metadata(format!("{vendor}/overlay")).is_ok() { return Ok(()); }
-    let lower = "/run/langedroid/vendor-lower";
-    fs::create_dir_all(lower)?;
-    super::mnt(&vendor, lower, "", super::MS_BIND | super::MS_REC, "")?;
-    super::mnt("tmpfs", &vendor, "tmpfs", super::MS_NOSUID, "mode=0755")?;
-    for e in fs::read_dir(lower)?.flatten() {
-        let (src, dst) = (e.path(), format!("{vendor}/{}", e.file_name().to_string_lossy()));
-        let ft = e.file_type()?;
-        if ft.is_symlink() { symlink(fs::read_link(&src)?, &dst)?; continue; }
-        if ft.is_dir() { fs::create_dir(&dst)?; } else { fs::write(&dst, "")?; }
-        super::mnt(&src.to_string_lossy(), &dst, "", super::MS_BIND | super::MS_REC, "")?;
-    }
-    fs::create_dir(format!("{vendor}/overlay"))?;
-    fs::copy(OVERLAY, format!("{vendor}/overlay/LangeTelephony.apk"))?;
-    Ok(())
 }
 
 /// Antes do pivot_root: pasta do host (rild + socket do modem) em /dev/radio do container.
@@ -166,8 +142,30 @@ pub fn sms(arg: &str) -> Result<(), String> {
     let (num, text) = arg.split_once(' ').ok_or("uso: NUM TEXTO")?;
     if !valid_num(num) { return Err("número inválido".into()); }
     let p = pdu(num, text)?;
-    MODEM.lock().unwrap().sms_pending = true;
+    { let mut m = MODEM.lock().unwrap(); m.sms_pending = true; m.sms = (m.sms.0 + 1, num.into(), text.into()); }
     send(&format!("\r\n+CMT: ,{}\r\n{p}\r\n", p.len() / 2 - 1)) // tamanho sem o SMSC ("00")
+}
+
+/// Estado p/ o shell: "CHAMADA NUM SMS_ID SMS_NUM TEXTO" (CHAMADA = idle|ring|active; vazio = "-").
+/// ponytail: SMS chega ao shell pelo modem, não pelo provedor de SMS do Android; app de mensagens lê do Android
+pub fn state() -> String {
+    let m = MODEM.lock().unwrap();
+    let (st, n) = match &m.call { Some((n, 4)) => ("ring", n.as_str()), Some((n, _)) => ("active", n.as_str()), None => ("idle", "-") };
+    let (id, sn, t) = &m.sms;
+    format!("{st} {n} {id} {} {t}", if sn.is_empty() { "-" } else { sn })
+}
+
+/// SMS anterior já confirmado pelo Android (AT+CNMA)?
+pub fn sms_delivered() -> Result<(), String> {
+    let m = MODEM.lock().unwrap();
+    if m.sms_pending || m.sms.0 == 0 { Err("SMS não entregue".into()) } else { Ok(()) }
+}
+
+/// Desliga pelo lado do modem: NO CARRIER faz o reference-ril avisar o Android (CLCC vazio = encerrada).
+pub fn hangup() -> Result<(), String> {
+    if MODEM.lock().unwrap().call.take().is_none() { return Err("sem chamada".into()); }
+    eprintln!("[langedroid] modem: chamada encerrada pelo shell");
+    send("\r\nNO CARRIER\r\n")
 }
 
 fn valid_num(n: &str) -> bool {

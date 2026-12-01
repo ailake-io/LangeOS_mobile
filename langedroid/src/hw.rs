@@ -61,3 +61,75 @@ pub fn spawn(pid: u32) {
         }
     });
 }
+
+/// Sensores (7h): módulo legado android/sensors em /vendor/lib64/hw; valores em /dev/lange-sensors.
+pub const SENSORS_SO: &str = "/usr/lib/lange/sensors.so";
+const SENSORS_DIR: &str = "/run/langedroid/sensors";
+
+/// Arquivos nossos dentro do /vendor (somente leitura na imagem): overlay de telefonia e módulo de
+/// sensores. O zygote só aceita overlay nas pastas oficiais e a libhardware só procura módulo em
+/// lib64/hw: /vendor vira tmpfs que espelha o original (bind de cada item) e ganha pastas reais só no
+/// caminho dos arquivos novos. Roda antes dos binds de arquivos (que caem em cima disto).
+/// ponytail: sem overlayfs no kernel; com CONFIG_OVERLAY_FS isto vira um mount só.
+pub fn vendor_overlay(root: &str, adds: &[(&str, &str)]) -> std::io::Result<()> {
+    let adds: Vec<(&str, &str)> = adds.iter().copied().filter(|(_, src)| fs::metadata(src).is_ok()).collect();
+    let vendor = format!("{root}/vendor");
+    if adds.is_empty() || fs::metadata(format!("{vendor}/.lange")).is_ok() { return Ok(()); }
+    let lower = "/run/langedroid/vendor-lower";
+    fs::create_dir_all(lower)?;
+    mnt(&vendor, lower, "", super::MS_BIND | super::MS_REC, "")?;
+    mnt("tmpfs", &vendor, "tmpfs", MS_NOSUID, "mode=0755")?;
+    mirror(std::path::Path::new(lower), &vendor, &adds)?;
+    fs::write(format!("{vendor}/.lange"), "")
+}
+
+/// Espelha `lower` em `dst` (pasta real): item no caminho de um arquivo novo vira pasta real
+/// (recursivo); o resto é bind do original.
+fn mirror(lower: &std::path::Path, dst: &str, adds: &[(&str, &str)]) -> std::io::Result<()> {
+    use std::os::unix::fs::symlink;
+    let mut subdirs: Vec<&str> = vec![];
+    for (rel, src) in adds {
+        match rel.split_once('/') {
+            Some((d, _)) => if !subdirs.contains(&d) { subdirs.push(d) },
+            None => { fs::copy(src, format!("{dst}/{rel}"))?; fs::set_permissions(format!("{dst}/{rel}"), fs::Permissions::from_mode(0o644))?; }
+        }
+    }
+    let entries: Vec<_> = fs::read_dir(lower).map(|r| r.flatten().collect()).unwrap_or_default();
+    for e in &entries {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let (src, to) = (e.path(), format!("{dst}/{name}"));
+        let ft = e.file_type()?;
+        if ft.is_symlink() { symlink(fs::read_link(&src)?, &to)?; continue; }
+        if ft.is_dir() { fs::create_dir(&to)?; } else { fs::write(&to, "")?; }
+        if ft.is_dir() && subdirs.contains(&name.as_str()) { continue; }
+        mnt(&src.to_string_lossy(), &to, "", super::MS_BIND | super::MS_REC, "")?;
+    }
+    for d in subdirs {
+        let to = format!("{dst}/{d}");
+        if !entries.iter().any(|e| e.file_name().to_string_lossy() == d) { fs::create_dir(&to)?; }
+        let sub: Vec<(&str, &str)> = adds.iter().filter_map(|(r, s)| r.strip_prefix(d)?.strip_prefix('/').map(|r| (r, *s))).collect();
+        mirror(&lower.join(d), &to, &sub)?;
+    }
+    Ok(())
+}
+
+/// Pasta do host com os valores dos sensores em /dev/lange-sensors do container (antes do pivot_root).
+pub fn sensor_mounts(root: &str) -> std::io::Result<()> {
+    if fs::metadata(SENSORS_SO).is_err() { return Ok(()); }
+    fs::create_dir_all(SENSORS_DIR)?;
+    if fs::metadata(format!("{SENSORS_DIR}/accel")).is_err() { set_accel("0 9.81 0")?; }
+    let t = format!("{root}/dev/lange-sensors");
+    fs::create_dir(&t)?;
+    mnt(SENSORS_DIR, &t, "", super::MS_BIND, "")?;
+    // só leitura no container: app não finge ser o sensor
+    mnt("", &t, "", super::MS_BIND | super::MS_REMOUNT | super::MS_RDONLY, "")
+}
+
+/// "X Y Z" em m/s² (troca atômica: o HAL nunca lê pela metade). No aparelho: vem do IIO (étapa 8).
+pub fn set_accel(v: &str) -> std::io::Result<()> {
+    let n: Vec<f32> = v.split_whitespace().filter_map(|x| x.parse().ok()).filter(|x: &f32| x.is_finite() && x.abs() <= 39.2).collect();
+    if n.len() != 3 || v.split_whitespace().count() != 3 { return Err(std::io::Error::other("uso: X Y Z (m/s², |v| <= 39.2)")); }
+    let tmp = format!("{SENSORS_DIR}/.accel");
+    fs::write(&tmp, format!("{} {} {}\n", n[0], n[1], n[2]))?;
+    fs::rename(&tmp, format!("{SENSORS_DIR}/accel"))
+}

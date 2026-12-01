@@ -57,6 +57,20 @@ while kill -0 $qpid 2>/dev/null; do
     # energia: sem toque a tela apaga (SCREEN_OFF s); um toque acende (e não vira clique)
     for _ in $(seq 30); do grep -aq 'compositor\] tela apagada' build/boot.log && break; sleep 5; done
     python3 qmp.py "$Q" tap 0.5 0.5 && sleep 3
+    # telefone: chamada do modem abre a tela de chamada; Atender (Android manda ATA) e Encerrar
+    for _ in $(seq 150); do grep -aq 'compositor\] botao atender' build/boot.log && break; sleep 5; done
+    if read -r _ _ _ x y < <(grep -ao 'compositor\] botao atender [0-9]* [0-9]*' build/boot.log | tail -1); then
+      sleep 3
+      python3 qmp.py "$Q" tap "$(python3 -c "print($x/1280)")" "$(python3 -c "print($y/800)")"
+      for _ in $(seq 24); do grep -aq 'compositor\] botao encerrar' build/boot.log && break; sleep 5; done
+      if read -r _ _ _ x y < <(grep -ao 'compositor\] botao encerrar [0-9]* [0-9]*' build/boot.log | tail -1); then
+        sleep 3
+        python3 qmp.py "$Q" tap "$(python3 -c "print($x/1280)")" "$(python3 -c "print($y/800)")"
+        for _ in $(seq 12); do grep -aq 'compositor\] chamada encerrada' build/boot.log && break; sleep 5; done
+      fi
+    fi
+    # sensores: o script do modem manda o acelerômetro e confere no Android (dumpsys) depois da chamada
+    for _ in $(seq 30); do grep -aq 'sensores: Android vê' build/boot.log && break; sleep 5; done
     python3 qmp.py "$Q" quit 2>/dev/null; break
   fi
   sleep 5
@@ -115,6 +129,10 @@ print(max(map(abs,a),default=0))" 2>/dev/null || echo 0)
   grep -aq 'compositor\] tela apagada' build/boot.log && grep -aq 'compositor\] tela acesa' build/boot.log && echo "OK    tela apaga sem toque e acende com toque" || { echo "FALTA tela apagar/acender"; fail=1; }
   grep -aq 'langedroid\] modem: SMS entregue ao Android' build/boot.log && echo "OK    SMS chega ao Android (modem simulado)" || { echo "FALTA SMS chegar ($(grep -ao 'langedroid\] modem[^\r]\{0,60\}' build/boot.log | tail -2 | tr '\n' ' '))"; fail=1; }
   grep -aq 'langedroid\] modem: Android vê a chamada tocando' build/boot.log && echo "OK    chamada chega ao Android (tocando)" || { echo "FALTA chamada chegar"; fail=1; }
+  grep -aq 'compositor\] SMS recebido' build/boot.log && echo "OK    aviso de SMS no shell" || { echo "FALTA aviso de SMS no shell"; fail=1; }
+  grep -aq 'langedroid\] modem: chamada atendida' build/boot.log && echo "OK    tela de chamada atende (Android manda ATA)" || { echo "FALTA atender pela tela de chamada ($(grep -ao 'compositor\] chamada [^\r]*\|phone-answer[^\r]\{0,60\}' build/boot.log | tail -2 | tr '\n' ' '))"; fail=1; }
+  grep -aq 'compositor\] chamada encerrada' build/boot.log && echo "OK    tela de chamada encerra" || { echo "FALTA encerrar chamada"; fail=1; }
+  grep -aq 'sensores: Android vê o acelerômetro; último evento: .*9\.6' build/boot.log && echo "OK    acelerômetro chega ao Android ($(grep -ao 'último evento: [^\r]\{0,80\}' build/boot.log | tail -1))" || { echo "FALTA acelerômetro ($(grep -ao 'sensor-check[^\r]\{0,80\}\|sensores: [^\r]\{0,80\}' build/boot.log | tail -1))"; fail=1; }
   grep -aq 'shell Redraw (modo Settings' build/boot.log && echo "OK    Configurações nativas abrem" || { echo "FALTA Configurações nativas abrirem"; fail=1; }
   grep -aq 'launch com.android.gallery3d/[^ ]* -> ok' build/boot.log && echo "OK    launcher nativa abriu a Galeria (langedroid launch)" || { echo "FALTA launcher nativa abrir a Galeria"; fail=1; }
   [ "$touch_diff" -ge 2 ] && echo "OK    toque muda a tela (${touch_diff}% mudou; android/build/touch-post.png)" || { echo "FALTA toque muda a tela (${touch_diff}% mudou)"; fail=1; }
