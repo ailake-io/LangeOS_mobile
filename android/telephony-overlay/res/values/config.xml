@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- framework-res do Waydroid desliga voz/SMS/dados (tablet): sem isso o RIL nem procura o rádio -->
+<resources>
+    <bool name="config_voice_capable">true</bool>
+    <bool name="config_sms_capable">true</bool>
+    <bool name="config_mobile_data_capable">true</bool>
+</resources>

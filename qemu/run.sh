@@ -85,6 +85,14 @@ if [ -n "${ANDROID:-}" ]; then
   [ "${GPU:-}" = virgl ] || GFX_PROPS+='--prop debug.mesa.loader.driver.override=kms_swrast --prop debug.mesa.gbm.always.software=true --prop debug.mesa.libgl.always.software=true --prop service.sf.prime_shader_cache=0 '
   printf 'exec=/bin/langedroid daemon --rootfs /android/root --idle-freeze %s %s%s--wayland-dir /run/lange --payload /system/bin/init selinux_setup\n' "${IDLE_FREEZE:-30}" "${DEBUG_LOGCAT:+--debug-logcat }" "$GFX_PROPS" > "$S/20-langedroid.svc"
   printf 'exec=/bin/langedroid ctl open\nrestart=never\n' > "$S/30-android-open.svc"
+  # telefonia: rild nosso (a imagem não traz) + modem simulado no langedroid (android/rild)
+  ../android/rild/build.sh && mkdir -p "$R/usr/lib/lange" && cp ../android/rild/build/rild-$(if [ -n "$X86" ]; then echo x86_64; else echo aarch64; fi) "$R/usr/lib/lange/rild"
+  ../android/telephony-overlay/build.sh $A/system.img && cp ../android/telephony-overlay/build/LangeTelephony.apk "$R/usr/lib/lange/"
+  # MODEM_TEST=1: SMS e chamada chegando no modem simulado (Android já de pé)
+  if [ -n "${MODEM_TEST:-}" ]; then
+    printf 'PATH=/bin:$PATH; sleep() { /bin/busybox sleep "$@"; }\nc="/bin/langedroid ctl"\nuntil $c "modem-sms +5511999990000 Oi do LangeOS" >/dev/null 2>&1; do sleep 10; done\nsleep 120\n$c "modem-sms +5511999990000 Oi do LangeOS"\nsleep 20\n$c "modem-call +5511999990000"\n' > "$R/etc/lange/modem-test.sh"
+    printf 'exec=/bin/busybox sh /etc/lange/modem-test.sh\nrestart=never\n' > "$S/40-modem-test.svc"
+  fi
   MEM=${MEM:-3072}
   # QMP=caminho: socket de controle do QEMU (testes injetam toque e tiram screendump)
   # compositor sobe antes do container (10 < 20); screenshot em /data p/ o teste extrair

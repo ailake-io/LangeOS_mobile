@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
 mod hw;
+mod radio;
 mod wifi;
 
 const SOCK: &str = "/run/langedroid.sock";
@@ -133,7 +134,7 @@ fn zygote64_only(rc: &str) -> String {
 /// seclabel su: build userdebug; sem domínio o init recusa o serviço.
 /// Sem o buffer `kernel`: logd lê o kmsg, então logcat -> kmsg -> logd -> logcat realimentava.
 fn add_debug_logcat(rc: &str) -> String {
-    format!("{rc}\n# langedroid --debug-logcat\nservice lange_logcat /system/bin/logcat -b main -b system -b crash -v brief\n    user root\n    seclabel u:r:su:s0\n    stdio_to_kmsg\n\non early-init\n    start lange_logcat\n\n# diagnóstico: /data/lange-diag.sh (posto no data.img pelo host) roda após o boot\nservice lange_diag /system/bin/sh /data/lange-diag.sh\n    user root\n    seclabel u:r:su:s0\n    stdio_to_kmsg\n    oneshot\n    disabled\n\non property:sys.boot_completed=1\n    start lange_diag\n")
+    format!("{rc}\n# langedroid --debug-logcat\nservice lange_logcat /system/bin/logcat -b main -b system -b crash -v brief\n    user root\n    seclabel u:r:su:s0\n    stdio_to_kmsg\n\non early-init\n    start lange_logcat\n\n# diagnóstico: /data/lange-diag.sh (posto no data.img pelo host) roda após o boot\nservice lange_diag /system/bin/sh /data/lange-diag.sh\n    user root\n    seclabel u:r:su:s0\n    stdio_to_kmsg\n    oneshot\n    disabled\n\non property:sys.boot_completed=1\n    start lange_diag\n    start lange_logcat_radio\n\n# buffer radio (RIL): no early-init o logcat sai com erro p/ ele; depois do boot lê o histórico\nservice lange_logcat_radio /system/bin/logcat -b radio -v brief\n    user root\n    seclabel u:r:su:s0\n    stdio_to_kmsg\n    oneshot\n    disabled\n")
 }
 
 /// Arquivos do rootfs a sobrepor (bind) com a política 64-bit. Escreve cópias em /run/langedroid.
@@ -173,6 +174,11 @@ fn prop_overrides(root: &str, abi64: bool, debug_logcat: bool, props: &[(String,
     // som: HAL do Waydroid abre o PCM "pulse" (PulseAudio do host). LangeOS não tem PulseAudio: o
     // nome aponta p/ o ALSA direto (1ª placa). ponytail: sem mixer; um app por vez no hw:0, dmix se precisar.
     steps.push(("vendor/usr/share/alsa/alsa.conf", Box::new(alsa_direct)));
+    if radio::enabled() {
+        steps.push(("vendor/etc/init/init.waydroid.vendor.rc", Box::new(radio::rc)));
+        steps.push(("vendor/etc/vintf/manifest.xml", Box::new(radio::manifest)));
+        steps.push(("vendor/etc/permissions/handheld_core_hardware.xml", Box::new(radio::features)));
+    }
     if debug_logcat { steps.push(("system/etc/init/bootstat-debug.rc", Box::new(add_debug_logcat))); }
 
     let mut texts: Vec<(&str, String)> = vec![];
@@ -197,6 +203,7 @@ fn prop_overrides(root: &str, abi64: bool, debug_logcat: bool, props: &[(String,
 
 /// Dentro do mount ns do container: monta /dev, /proc, /sys sob `root` e faz pivot_root.
 fn enter_rootfs(root: &str, binds: &[(String, String)], wayland_dir: Option<&str>) -> std::io::Result<()> {
+    if radio::enabled() { radio::vendor_overlay(root)?; }
     for (src, dst) in binds { mnt(src, dst, "", MS_BIND, "")?; }
     use std::os::unix::fs::symlink;
     let dev = format!("{root}/dev");
@@ -260,6 +267,7 @@ fn enter_rootfs(root: &str, binds: &[(String, String)], wayland_dir: Option<&str
     mnt("", &format!("{dev}/input"), "", MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NOEXEC, "")?;
     // O que o 1º estágio do init Android faria (pulamos: é trabalho do host)
     fs::create_dir(format!("{dev}/socket"))?;
+    if radio::enabled() { radio::container_mounts(root)?; }
     mnt("tmpfs", &format!("{root}/mnt"), "tmpfs", MS_NOSUID, "mode=0755")?;
     for d in ["vendor", "product"] { fs::create_dir(format!("{root}/mnt/{d}"))?; }
     // Compositor do host: hwcomposer do Waydroid procura $XDG_RUNTIME_DIR/wayland-0 = /run/user/1000
@@ -428,6 +436,10 @@ impl Container {
             Some(r) => prop_overrides(r, self.abi64, self.debug_logcat, &self.props).map_err(|e| format!("overrides: {e}"))?,
             None => vec![],
         };
+        if rootfs.is_some() && radio::enabled() {
+            static RADIO: std::sync::Once = std::sync::Once::new();
+            RADIO.call_once(|| if let Err(e) = radio::start() { eprintln!("[langedroid] modem: {e}"); });
+        }
         let mut cmd = Command::new(&self.payload[0]);
         cmd.args(&self.payload[1..]);
         use std::os::unix::process::CommandExt;
@@ -517,6 +529,9 @@ impl Container {
             "thaw" => self.set_frozen(false),
             "stop" => { self.stop(); Ok(()) }
             "status" => Ok(()),
+            // modem simulado (teste): chamada / SMS chegando
+            o if o.starts_with("modem-call ") => radio::call(&o[11..]),
+            o if o.starts_with("modem-sms ") => radio::sms(&o[10..]),
             o => Err(format!("comando desconhecido: {o}")),
         };
         match r { Ok(()) => format!("ok {}", self.status()), Err(e) => format!("erro {e}") }

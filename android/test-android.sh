@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 # QEMU anterior vivo usando os mesmos discos = log misturado. Aborta em vez de gerar resultado falso.
 if pgrep -f "android/build[^ ]*/data.img" >/dev/null; then echo "ERRO: outro QEMU rodando"; exit 2; fi
 Q=$PWD/build/qmp.sock; rm -f "$Q" build/touch-*
-rm -f build/audio.wav; AUDIO=${AUDIO:-wav:$PWD/build/audio.wav} QMP=$Q QUIET= ANDROID=1 WIFI_AP=1 SCREEN_OFF=${SCREEN_OFF:-90} ../qemu/run.sh "${1:-600}" > build/boot.log 2>&1 &
+rm -f build/audio.wav; AUDIO=${AUDIO:-wav:$PWD/build/audio.wav} QMP=$Q QUIET= ANDROID=1 WIFI_AP=1 MODEM_TEST=1 SCREEN_OFF=${SCREEN_OFF:-90} ../qemu/run.sh "${1:-600}" > build/boot.log 2>&1 &
 qpid=$!
 # Etapa 7 (toque): quando o Android termina o boot, puxa a barra de notificações com swipe no
 # virtio-tablet e compara screendumps do QEMU antes/depois.
@@ -113,6 +113,8 @@ print(max(map(abs,a),default=0))" 2>/dev/null || echo 0)
   grep -aq 'langedroid\] vibrar [1-9]' build/boot.log && echo "OK    vibração chega do Android ($(grep -ao 'vibrar [0-9]* ms' build/boot.log | head -1))" || { echo "FALTA vibração"; fail=1; }
   grep -aq 'compositor\] bateria 50%' build/boot.log && echo "OK    bateria lida do power_supply (50%)" || { echo "FALTA bateria ($(grep -ao 'compositor\] bateria [^ ]*' build/boot.log | head -1))"; fail=1; }
   grep -aq 'compositor\] tela apagada' build/boot.log && grep -aq 'compositor\] tela acesa' build/boot.log && echo "OK    tela apaga sem toque e acende com toque" || { echo "FALTA tela apagar/acender"; fail=1; }
+  grep -aq 'langedroid\] modem: SMS entregue ao Android' build/boot.log && echo "OK    SMS chega ao Android (modem simulado)" || { echo "FALTA SMS chegar ($(grep -ao 'langedroid\] modem[^\r]\{0,60\}' build/boot.log | tail -2 | tr '\n' ' '))"; fail=1; }
+  grep -aq 'langedroid\] modem: Android vê a chamada tocando' build/boot.log && echo "OK    chamada chega ao Android (tocando)" || { echo "FALTA chamada chegar"; fail=1; }
   grep -aq 'shell Redraw (modo Settings' build/boot.log && echo "OK    Configurações nativas abrem" || { echo "FALTA Configurações nativas abrirem"; fail=1; }
   grep -aq 'launch com.android.gallery3d/[^ ]* -> ok' build/boot.log && echo "OK    launcher nativa abriu a Galeria (langedroid launch)" || { echo "FALTA launcher nativa abrir a Galeria"; fail=1; }
   [ "$touch_diff" -ge 2 ] && echo "OK    toque muda a tela (${touch_diff}% mudou; android/build/touch-post.png)" || { echo "FALTA toque muda a tela (${touch_diff}% mudou)"; fail=1; }
