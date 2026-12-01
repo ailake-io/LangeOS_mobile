@@ -5,6 +5,7 @@
 //!   min_profile=ultralight|mid|flagship (default ultralight = runs everywhere)
 //!   memory_max=64M             (opcional; cgroup v2 memory.max e memory.swap.max, só como PID 1)
 //! Como PID 1 também: monta /etc/lange/fstab, liga swap ZRAM, grava log em /data/log/init.log.
+mod ota;
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Mutex;
@@ -233,6 +234,9 @@ fn spawn(s: &Service, cgroups: bool) -> Option<i32> {
 }
 
 fn main() {
+    // mesmo binário: /bin/lange-update -> /sbin/init
+    let argv: Vec<String> = env::args().collect();
+    if argv.first().is_some_and(|a| a.ends_with("lange-update")) { std::process::exit(ota::main(&argv[1..])); }
     let pid1 = std::process::id() == 1;
     if pid1 { mount_early(); }
     // ponytail: só memory; cpu/io quando houver política de prioridade (perfis)
@@ -264,6 +268,10 @@ fn main() {
     for (i, s) in services.iter().enumerate() {
         if let Some(pid) = spawn(s, cgroups) { running.insert(pid, (i, Instant::now())); }
     }
+
+    // A/B: subiu e os serviços rodaram por um tempo = slot bom (senão o bootloader volta p/ o anterior)
+    // ponytail: saúde = 15 s de pé; checar serviços críticos (compositor) se precisar
+    if pid1 { thread::spawn(|| { thread::sleep(Duration::from_secs(15)); if let Some(s) = ota::mark_good() { log!("OTA: slot {s} confirmado"); } }); }
 
     loop {
         let sig = SHUTDOWN.load(Ordering::SeqCst);

@@ -33,7 +33,7 @@ cc heartbeat; cc memhog; cc droid-payload
 # Wi-Fi: wpa_supplicant + iw + busybox do Alpine (musl dinâmico: ld-musl e libs vão junto)
 WA=$([ -n "$X86" ] && echo x86_64 || echo aarch64)
 ./fetch-wifi.sh $WA build/wifi-$WA && cp -a build/wifi-$WA/. "$R/"
-printf '/dev/vdb /data ext4 rw\ntmpfs /run tmpfs rw\n' > "$R/etc/lange/fstab"
+printf '/dev/vdd /data ext4 rw\ntmpfs /run tmpfs rw\n' > "$R/etc/lange/fstab"
 S=$R/etc/lange/services
 printf 'exec=/bin/heartbeat\nrestart=always\n' > "$S/00-heartbeat.svc"
 printf 'exec=/bin/memhog\nrestart=never\nmemory_max=16M\n' > "$S/50-memhog.svc"
@@ -56,11 +56,11 @@ if [ -n "${ANDROID:-}" ]; then
   A=../android/build${X86:+/x86_64}${GAPPS:+-gapps}
   [ -f $A/system.img ] && [ -f $A/vendor.img ] || { echo "falta imagem Android: rode ${X86:+ARCH=x86_64 }${GAPPS:+GAPPS=1 }../android/fetch.sh" >&2; exit 1; }
   [ -f $A/data.img ] || mkfs.ext4 -q -F $A/data.img 4G  # esparso: ocupa só o usado
-  DISKS=("$A/system.img,id=asys,readonly=on" "$A/vendor.img,id=avendor,readonly=on" "$A/data.img,id=adata")  # vdc/vdd/vde
+  DISKS=("$A/system.img,id=asys,readonly=on" "$A/vendor.img,id=avendor,readonly=on" "$A/data.img,id=adata")  # vde/vdf/vdg
   EXTRA_DEV=("${GPU_DEV[@]}")
   # ícones dos apps: helper Java renderizado pelo Android (langedroid `icons`)
   ../android/icons/build.sh && mkdir -p "$R/usr/share/lange" && cp ../android/icons/build/lange-icons.jar "$R/usr/share/lange/"
-  printf '/dev/vdc /android/root ext4 ro\n/dev/vdd /android/root/vendor ext4 ro\n/dev/vde /android/root/data ext4 rw\n' >> "$R/etc/lange/fstab"
+  printf '/dev/vde /android/root ext4 ro\n/dev/vdf /android/root/vendor ext4 ro\n/dev/vdg /android/root/data ext4 rw\n' >> "$R/etc/lange/fstab"
   # 1º estágio do init Android (mknod /dev, fstab) é trabalho do host: entra no selinux_setup
   # (carrega a sepolicy do Android, permissiva) que então chama o 2º estágio.
   # gráficos estilo Waydroid (LineageOS 20): EGL Mesa + gralloc minigbm_gbm_mesa. O hwcomposer
@@ -117,11 +117,33 @@ if [ -n "${POWEROFF:-}" ]; then  # POWEROFF=N: desliga após N s (teste automati
   printf 'exec=/bin/langedroid selftest\nrestart=never\n' > "$S/30-droid-selftest.svc"
 fi
 
+ln -s /sbin/init "$R/bin/lange-update"  # OTA A/B (lange-init/src/ota.rs)
+# OTA_TEST=1: atualiza p/ uma imagem boa (slot b), depois p/ uma quebrada (sem /sbin/init) que
+# o bootloader desiste após 3 boots e volta p/ a boa. Pacotes chegam como discos extras (vdh, vdi).
+if [ -n "${OTA_TEST:-}" ]; then
+  cc poweroff
+  [ -n "${ANDROID:-}" ] && { echo "OTA_TEST sem ANDROID (letras dos discos)" >&2; exit 1; }
+  printf 'b=/bin/busybox\nslot=$($b sed -n "s/.*lange.slot=\\([ab]\\).*/\\1/p" /proc/cmdline)\nv=$($b cat /etc/lange/version)\necho "[ota-test] slot=$slot versão=$v"\n$b sleep 20\nif [ "$v" = 1 ]; then exec /bin/lange-update apply /dev/vde; fi\nif [ ! -f /data/ota-quebrada ]; then $b touch /data/ota-quebrada; $b sync; exec /bin/lange-update apply /dev/vdf; fi\necho "[ota-test] voltou p/ versão 2 após imagem quebrada"; /bin/lange-update status\n$b rm /data/ota-quebrada; $b sync; exec /bin/poweroff 1\n' > "$R/etc/lange/ota-test.sh"
+  printf 'exec=/bin/busybox sh /etc/lange/ota-test.sh\nrestart=never\n' > "$S/40-ota-test.svc"
+  echo 2 > "$R/etc/lange/version"
+  mkfs.erofs --quiet -zlz4 --all-root "$OUT/ota-good.erofs" "$R" >/dev/null
+  mv "$R/sbin/init" "$R/sbin/init.off"
+  mkfs.erofs --quiet -zlz4 --all-root "$OUT/ota-bad.erofs" "$R" >/dev/null
+  mv "$R/sbin/init.off" "$R/sbin/init"
+fi
+echo 1 > "$R/etc/lange/version"
 mkfs.erofs --quiet -zlz4 --all-root "$OUT/system.erofs" "$R" >/dev/null
 [ -f "$OUT/data.img" ] || mkfs.ext4 -q -F "$OUT/data.img" 64M
+# A/B: build novo = gravado de fábrica no slot a (slot b fica como está); misc zerada = a é o bom
+SLOT_MB=128
+[ $(stat -c %s "$OUT/system.erofs") -le $((SLOT_MB << 20)) ] || { echo "system.erofs maior que o slot ($SLOT_MB MB)" >&2; exit 1; }
+truncate -s 0 "$OUT/system_a.img" && truncate -s ${SLOT_MB}M "$OUT/system_a.img" && dd if="$OUT/system.erofs" of="$OUT/system_a.img" conv=notrunc status=none
+[ -f "$OUT/system_b.img" ] || truncate -s ${SLOT_MB}M "$OUT/system_b.img"
+printf 'active=a\n' | dd of="$OUT/misc.img" bs=4096 count=1 conv=sync status=none
 
 # discos na ordem vda, vdb, ... PCI enumera na ordem da linha; virtio-mmio do virt ao contrário.
-BLK=("$OUT/system.erofs,id=sys,readonly=on" "$OUT/data.img,id=data" "${DISKS[@]}")
+BLK=("$OUT/system_a.img,id=sysa" "$OUT/system_b.img,id=sysb" "$OUT/misc.img,id=misc" "$OUT/data.img,id=data" "${DISKS[@]}")
+[ -n "${OTA_TEST:-}" ] && BLK+=("$OUT/ota-good.erofs,id=otagood,readonly=on" "$OUT/ota-bad.erofs,id=otabad,readonly=on")
 [ -n "$X86" ] || for ((i = 0, j = ${#BLK[@]} - 1; i < j; i++, j--)); do t=${BLK[i]}; BLK[i]=${BLK[j]}; BLK[j]=$t; done
 BLKARGS=(); for b in "${BLK[@]}"; do BLKARGS+=(-drive "file=$b,format=raw,if=none" -device "virtio-blk-$DEV,drive=$(sed -E 's/.*id=([a-z]+).*/\1/' <<<"$b")"); done
 if [ -n "$X86" ]; then
@@ -131,6 +153,23 @@ else
   # virtio-mmio moderno (1.0): virtio-gpu recusa o transporte legado em silêncio.
   MACHINE=($QEMU -M virt -cpu cortex-a53 -global virtio-mmio.force-legacy=false)
 fi
-${1:+timeout $1} "${MACHINE[@]}" -smp "${SMP:-4}" -m "${MEM:-1024}" -nographic ${VNC:+-vnc :$VNC} -no-reboot \
+# "bootloader" A/B: lê a misc, escolhe o slot, gasta uma tentativa do slot novo; reinício pedido
+# (reboot=1) ou slot em teste = boota de novo. No aparelho é o bootloader de verdade.
+# ponytail: misc em texto; o formato do Android (bootloader_message/boot_control) se o bootloader do aparelho exigir
+misc() { tr -d '\0' < "$OUT/misc.img" | sed -n "s/^$1=//p"; }
+setmisc() { printf 'active=%s\nnext=%s\ntries=%s\nreboot=0\n' "$1" "$2" "$3" | dd of="$OUT/misc.img" bs=4096 count=1 conv=sync,notrunc status=none; }
+declare -A SYSDEV=([a]=/dev/vda [b]=/dev/vdb)
+while :; do
+  active=$(misc active); next=$(misc next); tries=$(misc tries)
+  slot=${active:-a}
+  if [ -n "$next" ]; then
+    if [ "${tries:-0}" -gt 0 ]; then slot=$next; setmisc "$active" "$next" $((tries - 1)); echo "[bootloader] slot $next (tentativa, sobram $((tries - 1)))"
+    else echo "[bootloader] slot $next falhou 3 vezes: volta p/ o slot $active"; setmisc "$active" "" 0; fi
+  else setmisc "$slot" "" 0; fi
+  set +e
+  ${1:+timeout $1} "${MACHINE[@]}" -smp "${SMP:-4}" -m "${MEM:-1024}" -nographic ${VNC:+-vnc :$VNC} -no-reboot \
   -kernel "$KERNEL" "${BLKARGS[@]}" "${EXTRA_DEV[@]}" ${QMP:+-qmp unix:$QMP,server=on,wait=off} \
-  -append "console=$CON root=/dev/vda rootfstype=erofs ro init=/sbin/init ${QUIET-quiet} panic=-1 $CMDLINE_EXTRA"
+  -append "console=$CON root=${SYSDEV[$slot]} lange.slot=$slot lange.misc=/dev/vdc lange.sys_a=/dev/vda lange.sys_b=/dev/vdb rootfstype=erofs ro init=/sbin/init ${QUIET-quiet} panic=-1 $CMDLINE_EXTRA"
+  rc=$?; set -e
+  [ "$(misc reboot)" = 1 ] || [ -n "$(misc next)" ] || exit $rc
+done

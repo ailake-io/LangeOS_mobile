@@ -42,7 +42,7 @@ Revisão do Blueprint e plano prático. Data: 2026-11-26.
 | 7g | Energia: bateria (`power_supply`), suspensão, tela apaga | teste com bateria simulada | ✅ x86: bateria `test_power` na barra, tela apaga+bloqueia após `SCREEN_OFF` s, toque acende; suspensão real (`/sys/power/state`) fica p/ o aparelho (fonte de despertar) |
 | 7h | Sensores (rotação, proximidade) e vibração: HAL Rust no lugar dos stubs | eventos simulados chegam ao Android | vibração ✅ (HAL do Waydroid → sysfs falso do langedroid → motor do host); sensores adiados p/ étapa 8: Waydroid só tem stub, pede serviço HIDL próprio (NDK + AOSP) |
 | 7i | Telefonia: modem via RIL do aparelho; no PC só modem simulado | chamada/SMS simulados | ✅ x86: rild próprio (NDK) + libreference-ril da imagem; modem AT simulado no langedroid; overlay liga voz/SMS/dados; SMS e chamada chegam. UI de chamada/SMS no shell e modem real: étapa 8 |
-| 7j | Atualização OTA A/B do `/system` EROFS | atualizar e voltar no QEMU | |
+| 7j | Atualização OTA A/B do `/system` EROFS | atualizar e voltar no QEMU | ✅ x86: slots a/b (EROFS) + misc; `lange-update apply`; init confirma após 15 s; bootloader (run.sh no PC) volta após 3 boots falhos. Assinatura do pacote e bootloader real: étapa 8 |
 | 8 | Primeiro aparelho físico | boot no hardware | |
 | 9 | Proxy de permissões, firewall eBPF, AVB | — | |
 | 10 | Integração com a distro Langeos desktop (`docs/INTEGRACAO-DESKTOP.md`) | pareamento + clipboard + notificações | planejado |
